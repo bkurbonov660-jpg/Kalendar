@@ -1,0 +1,448 @@
+import 'dart:math' as math;
+
+import '../models/shift.dart';
+
+/// Aggregated statistics for a month or year.
+class ShiftPeriodStats {
+  const ShiftPeriodStats({
+    required this.totalIncome,
+    required this.baseIncome,
+    required this.bonusIncome,
+    required this.overtimeIncome,
+    required this.penaltyAmount,
+    required this.totalHours,
+    required this.overtimeHours,
+    required this.workShifts,
+    required this.dayShifts,
+    required this.nightShifts,
+    required this.fullDayShifts,
+    required this.offDays,
+    required this.completedIncome,
+    required this.forecastIncome,
+    required this.averageShiftIncome,
+    required this.previousPeriodIncome,
+  });
+
+  final double totalIncome;
+  final double baseIncome;
+  final double bonusIncome;
+  final double overtimeIncome;
+  final double penaltyAmount;
+  final double totalHours;
+  final double overtimeHours;
+  final int workShifts;
+  final int dayShifts;
+  final int nightShifts;
+  final int fullDayShifts;
+  final int offDays;
+  final double completedIncome;
+  final double forecastIncome;
+  final double averageShiftIncome;
+  final double previousPeriodIncome;
+
+  double get deltaAmount => totalIncome - previousPeriodIncome;
+
+  double get deltaPercent {
+    if (previousPeriodIncome <= 0) return 0.0;
+    return (deltaAmount / previousPeriodIncome) * 100.0;
+  }
+
+  double get hourlyRate => totalHours > 0 ? totalIncome / totalHours : 0.0;
+}
+
+/// Monthly chart bucket.
+class MonthlyBucket {
+  const MonthlyBucket({
+    required this.month,
+    required this.income,
+    required this.overtimeHours,
+    required this.overtimeMoney,
+    required this.shiftsCount,
+  });
+
+  final DateTime month;
+  final double income;
+  final double overtimeHours;
+  final double overtimeMoney;
+  final int shiftsCount;
+}
+
+/// Built-in rotation presets for fast schedule autofill.
+enum ShiftPatternPreset {
+  twoByTwo(
+    id: '2x2',
+    label: '2 / 2',
+    subtitle: '2 дневные смены, 2 выходных',
+    sequence: [ShiftType.day, ShiftType.day, ShiftType.off, ShiftType.off],
+  ),
+  dayNightOff(
+    id: '1d1n2off',
+    label: 'День / Ночь / 2 вых.',
+    subtitle: 'Классический сменный цикл',
+    sequence: [ShiftType.day, ShiftType.night, ShiftType.off, ShiftType.off],
+  ),
+  fiveByTwo(
+    id: '5x2',
+    label: '5 / 2',
+    subtitle: '5 рабочих дней, 2 выходных',
+    sequence: [
+      ShiftType.day,
+      ShiftType.day,
+      ShiftType.day,
+      ShiftType.day,
+      ShiftType.day,
+      ShiftType.off,
+      ShiftType.off,
+    ],
+  ),
+  threeByThree(
+    id: '3x3',
+    label: '3 / 3',
+    subtitle: '3 рабочих дня, 3 выходных',
+    sequence: [
+      ShiftType.day,
+      ShiftType.day,
+      ShiftType.day,
+      ShiftType.off,
+      ShiftType.off,
+      ShiftType.off,
+    ],
+  ),
+  oneByThree(
+    id: '1x3',
+    label: 'Сутки / 3',
+    subtitle: '1 сутки через 3 выходных',
+    sequence: [ShiftType.fullDay, ShiftType.off, ShiftType.off, ShiftType.off],
+  );
+
+  const ShiftPatternPreset({
+    required this.id,
+    required this.label,
+    required this.subtitle,
+    required this.sequence,
+  });
+
+  final String id;
+  final String label;
+  final String subtitle;
+  final List<ShiftType> sequence;
+}
+
+/// Pure, fast calculation engine for shift schedules and analytics.
+class ShiftCalculator {
+  const ShiftCalculator._();
+
+  static ShiftPeriodStats statsForPeriod(
+    Map<String, Shift> shifts, {
+    required DateTime reference,
+    required bool isYearView,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+
+    double total = 0;
+    double base = 0;
+    double bonus = 0;
+    double otMoney = 0;
+    double penalty = 0;
+    double hours = 0;
+    double otHours = 0;
+    int work = 0;
+    int day = 0;
+    int night = 0;
+    int full = 0;
+    int off = 0;
+    double completedInc = 0;
+    double pastWithIncomeSum = 0;
+    int pastWithIncomeCnt = 0;
+    int futureNoIncomeCnt = 0;
+    double prevTotal = 0;
+
+    final prevMonthDate = DateTime(reference.year, reference.month - 1, 1);
+
+    for (final s in shifts.values) {
+      final d = s.date;
+      if (d == null) continue;
+
+      final inPrev = isYearView
+          ? d.year == reference.year - 1
+          : (d.year == prevMonthDate.year && d.month == prevMonthDate.month);
+      if (inPrev) {
+        prevTotal += s.totalIncome;
+      }
+
+      final inCurrent = isYearView
+          ? d.year == reference.year
+          : (d.year == reference.year && d.month == reference.month);
+      if (!inCurrent) continue;
+
+      if (s.type == ShiftType.off) {
+        off++;
+        continue;
+      }
+
+      work++;
+      switch (s.type) {
+        case ShiftType.day:
+          day++;
+        case ShiftType.night:
+          night++;
+        case ShiftType.fullDay:
+          full++;
+        case ShiftType.off:
+          break;
+      }
+
+      final inc = s.totalIncome;
+      total += inc;
+      base += s.income;
+      bonus += s.bonus;
+      otMoney += s.overtime;
+      penalty += s.penalty;
+      hours += s.durationHours;
+      otHours += s.overtimeHours;
+
+      final done = s.isCompletedAt(clock);
+      if (done) {
+        completedInc += inc;
+      }
+      if (inc > 0) {
+        pastWithIncomeSum += inc;
+        pastWithIncomeCnt++;
+      } else if (!done) {
+        futureNoIncomeCnt++;
+      }
+    }
+
+    final avg = pastWithIncomeCnt > 0 ? pastWithIncomeSum / pastWithIncomeCnt : 0.0;
+    final forecast = total + futureNoIncomeCnt * avg;
+
+    return ShiftPeriodStats(
+      totalIncome: total,
+      baseIncome: base,
+      bonusIncome: bonus,
+      overtimeIncome: otMoney,
+      penaltyAmount: penalty,
+      totalHours: hours,
+      overtimeHours: otHours,
+      workShifts: work,
+      dayShifts: day,
+      nightShifts: night,
+      fullDayShifts: full,
+      offDays: off,
+      completedIncome: completedInc,
+      forecastIncome: forecast,
+      averageShiftIncome: avg,
+      previousPeriodIncome: prevTotal,
+    );
+  }
+
+  /// Finds either the shift currently in progress or the closest upcoming shift.
+  static ({Shift shift, bool isActive, DateTime targetTime})? nextOrActiveShift(
+    Map<String, Shift> shifts, {
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    Shift? closest;
+    DateTime? closestStart;
+
+    for (final s in shifts.values) {
+      if (!s.type.isWorking) continue;
+      if (s.isInProgressAt(clock)) {
+        final end = s.endDateTime;
+        if (end != null) {
+          return (shift: s, isActive: true, targetTime: end);
+        }
+      }
+      final start = s.startDateTime;
+      if (start != null && start.isAfter(clock)) {
+        if (closestStart == null || start.isBefore(closestStart)) {
+          closestStart = start;
+          closest = s;
+        }
+      }
+    }
+
+    if (closest == null || closestStart == null) return null;
+    return (shift: closest, isActive: false, targetTime: closestStart);
+  }
+
+  /// Computes chronological monthly buckets for line/bar charts.
+  static List<MonthlyBucket> monthlyBuckets(Map<String, Shift> shifts) {
+    final map = <DateTime, _MutableBucket>{};
+    for (final s in shifts.values) {
+      if (!s.type.isWorking) continue;
+      final d = s.date;
+      if (d == null) continue;
+      final key = DateTime(d.year, d.month, 1);
+      final b = map.putIfAbsent(key, () => _MutableBucket());
+      b.income += s.totalIncome;
+      b.otHours += s.overtimeHours;
+      b.otMoney += s.overtime;
+      b.count++;
+    }
+    final keys = map.keys.toList()..sort();
+    return [
+      for (final k in keys)
+        MonthlyBucket(
+          month: k,
+          income: map[k]!.income,
+          overtimeHours: map[k]!.otHours,
+          overtimeMoney: map[k]!.otMoney,
+          shiftsCount: map[k]!.count,
+        ),
+    ];
+  }
+
+  /// Average income and off-day counts by ISO weekday (1 = Mon .. 7 = Sun).
+  static ({Map<int, double> avgIncome, Map<int, int> offCounts}) weekdayStats(
+    Map<String, Shift> shifts,
+  ) {
+    final sum = {for (int i = 1; i <= 7; i++) i: 0.0};
+    final cnt = {for (int i = 1; i <= 7; i++) i: 0};
+    final off = {for (int i = 1; i <= 7; i++) i: 0};
+
+    for (final s in shifts.values) {
+      final d = s.date;
+      if (d == null) continue;
+      if (s.type == ShiftType.off) {
+        off[d.weekday] = (off[d.weekday] ?? 0) + 1;
+      } else {
+        sum[d.weekday] = (sum[d.weekday] ?? 0) + s.totalIncome;
+        cnt[d.weekday] = (cnt[d.weekday] ?? 0) + 1;
+      }
+    }
+
+    final avg = {
+      for (int i = 1; i <= 7; i++) i: cnt[i]! > 0 ? sum[i]! / cnt[i]! : 0.0,
+    };
+    return (avgIncome: avg, offCounts: off);
+  }
+
+  /// Total income inside inclusive date range `[start, end]`.
+  static double incomeInRange(
+    Map<String, Shift> shifts,
+    DateTime start,
+    DateTime end,
+  ) {
+    final sDay = DateTime(start.year, start.month, start.day);
+    final eDay = DateTime(end.year, end.month, end.day);
+    double total = 0;
+    for (final s in shifts.values) {
+      if (!s.type.isWorking) continue;
+      final d = s.date;
+      if (d == null) continue;
+      final day = DateTime(d.year, d.month, d.day);
+      if (!day.isBefore(sDay) && !day.isAfter(eDay)) {
+        total += s.totalIncome;
+      }
+    }
+    return total;
+  }
+
+  /// Generates shifts for `[start, end]` repeating [sequence] with default rates & times.
+  static List<Shift> generatePattern({
+    required DateTime start,
+    required DateTime end,
+    required List<ShiftType> sequence,
+    double defaultDayIncome = 0,
+    double defaultNightIncome = 0,
+    double default24hIncome = 0,
+    String dayStart = '08:00',
+    String dayEnd = '20:00',
+    String nightStart = '20:00',
+    String nightEnd = '08:00',
+    String fullStart = '08:00',
+    String fullEnd = '08:00',
+  }) {
+    final sDay = DateTime(start.year, start.month, start.day);
+    final eDay = DateTime(end.year, end.month, end.day);
+    if (sequence.isEmpty || eDay.isBefore(sDay)) return const [];
+
+    final result = <Shift>[];
+    var cur = sDay;
+    var i = 0;
+    while (!cur.isAfter(eDay)) {
+      final type = sequence[i % sequence.length];
+      final key = Shift.formatDateKey(cur);
+      result.add(switch (type) {
+        ShiftType.day => Shift(
+          dateKey: key,
+          type: type,
+          income: defaultDayIncome,
+          startTime: dayStart,
+          endTime: dayEnd,
+        ),
+        ShiftType.night => Shift(
+          dateKey: key,
+          type: type,
+          income: defaultNightIncome,
+          startTime: nightStart,
+          endTime: nightEnd,
+        ),
+        ShiftType.fullDay => Shift(
+          dateKey: key,
+          type: type,
+          income: default24hIncome,
+          startTime: fullStart,
+          endTime: fullEnd,
+        ),
+        ShiftType.off => Shift(
+          dateKey: key,
+          type: type,
+          income: 0,
+          startTime: '00:00',
+          endTime: '00:00',
+        ),
+      });
+      cur = DateTime(cur.year, cur.month, cur.day + 1);
+      i++;
+    }
+    return result;
+  }
+
+  /// Cached month grid builder (42 or 35 cells aligned to [firstDayOfWeek]: 1=Mon, 7=Sun).
+  static List<DateTime?> buildMonthGrid(DateTime month, int firstDayOfWeek) {
+    final first = DateTime(month.year, month.month, 1);
+    final lastDay = DateTime(month.year, month.month + 1, 0).day;
+    final offset = firstDayOfWeek == 7
+        ? first.weekday % 7
+        : (first.weekday - 1) % 7;
+    final dates = List<DateTime?>.filled(offset, null, growable: true);
+    for (int d = 1; d <= lastDay; d++) {
+      dates.add(DateTime(month.year, month.month, d));
+    }
+    while (dates.length % 7 != 0) {
+      dates.add(null);
+    }
+    return dates;
+  }
+
+  /// Returns weekday header labels matching [firstDayOfWeek].
+  static List<String> weekdayLabels(int firstDayOfWeek) {
+    if (firstDayOfWeek == 7) {
+      return const ['ВС', 'ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ'];
+    }
+    return const ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
+  }
+
+  /// Calculates estimated goal completion days based on recent 30-day average daily income.
+  static int? estimateDaysToGoal({
+    required double remaining,
+    required double recent30DayIncome,
+    required int sharePercent,
+  }) {
+    if (remaining <= 0) return 0;
+    if (recent30DayIncome <= 0 || sharePercent <= 0) return null;
+    final dailyShare = (recent30DayIncome / 30.0) * (sharePercent / 100.0);
+    if (dailyShare <= 0) return null;
+    return math.max(1, (remaining / dailyShare).ceil());
+  }
+}
+
+class _MutableBucket {
+  double income = 0;
+  double otHours = 0;
+  double otMoney = 0;
+  int count = 0;
+}

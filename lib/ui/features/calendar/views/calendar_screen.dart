@@ -1,0 +1,604 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../../../domain/calculators/shift_calculator.dart';
+import '../../../../domain/models/shift.dart';
+import '../../../core/app_controller.dart';
+import '../../../core/app_theme.dart';
+import '../../../core/formatters.dart';
+import 'auto_fill_sheet.dart';
+import 'shift_editor_sheet.dart';
+
+/// Fast, cached shift calendar with Mon/Sun header sync, multi-select batch editing,
+/// compact mode, cell income badges, and detailed day summary panel.
+class CalendarScreen extends StatefulWidget {
+  const CalendarScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<CalendarScreen> createState() => _CalendarScreenState();
+}
+
+class _CalendarScreenState extends State<CalendarScreen> {
+  late DateTime _visibleMonth;
+  late DateTime _selectedDate;
+  bool _multiSelect = false;
+  final Set<String> _selectedKeys = {};
+
+  // Cached grid avoids regenerating 42 dates inside every itemBuilder call.
+  DateTime? _cachedMonth;
+  int? _cachedFirstDay;
+  List<DateTime?> _cachedGrid = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _visibleMonth = DateTime(now.year, now.month, 1);
+    _selectedDate = DateTime(now.year, now.month, now.day);
+  }
+
+  List<DateTime?> _gridFor(int firstDayOfWeek) {
+    if (_cachedMonth == _visibleMonth && _cachedFirstDay == firstDayOfWeek) {
+      return _cachedGrid;
+    }
+    _cachedMonth = _visibleMonth;
+    _cachedFirstDay = firstDayOfWeek;
+    _cachedGrid = ShiftCalculator.buildMonthGrid(_visibleMonth, firstDayOfWeek);
+    return _cachedGrid;
+  }
+
+  void _shiftMonth(int delta) {
+    setState(() {
+      _visibleMonth = DateTime(_visibleMonth.year, _visibleMonth.month + delta, 1);
+    });
+  }
+
+  void _jumpToday() {
+    final now = DateTime.now();
+    setState(() {
+      _visibleMonth = DateTime(now.year, now.month, 1);
+      _selectedDate = DateTime(now.year, now.month, now.day);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    final ctrl = widget.controller;
+    final settings = ctrl.settings;
+    final shifts = ctrl.shifts;
+    final cur = ctrl.activeCurrency;
+    final now = DateTime.now();
+    final todayKey = Shift.formatDateKey(now);
+    final selectedKey = Shift.formatDateKey(_selectedDate);
+    final selectedShift = shifts[selectedKey];
+    final grid = _gridFor(settings.firstDayOfWeek);
+    final weekdays = ShiftCalculator.weekdayLabels(settings.firstDayOfWeek);
+    final monthStats = ShiftCalculator.statsForPeriod(
+      shifts,
+      reference: _visibleMonth,
+      isYearView: false,
+      now: now,
+    );
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(AppFormatters.monthYearCapitalized(_visibleMonth)),
+        actions: [
+          IconButton(
+            tooltip: 'Автографик',
+            icon: Icon(Icons.auto_awesome_rounded, color: c.primary),
+            onPressed: () => showAutoFillSheet(
+              context,
+              controller: ctrl,
+              initialMonth: _visibleMonth,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Выбрать несколько дат',
+            icon: Icon(
+              Icons.checklist_rounded,
+              color: _multiSelect ? c.primary : c.textSecondary,
+            ),
+            onPressed: () => setState(() {
+              _multiSelect = !_multiSelect;
+              _selectedKeys.clear();
+            }),
+          ),
+          IconButton(
+            tooltip: 'Сегодня',
+            icon: Icon(Icons.today_rounded, color: c.textSecondary),
+            onPressed: _jumpToday,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Month switcher + compact KPI bar
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                _CircleArrow(
+                  icon: Icons.chevron_left_rounded,
+                  onTap: () => _shiftMonth(-1),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.card,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _MiniChip(
+                          label: 'Смен',
+                          value: '${monthStats.workShifts}',
+                        ),
+                        _MiniChip(
+                          label: 'Часов',
+                          value: AppFormatters.hours(monthStats.totalHours),
+                        ),
+                        _MiniChip(
+                          label: 'Доход',
+                          value: AppFormatters.moneyCompact(
+                            ctrl.convertFromPrimary(monthStats.totalIncome),
+                            cur,
+                          ),
+                          color: c.primary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _CircleArrow(
+                  icon: Icons.chevron_right_rounded,
+                  onTap: () => _shiftMonth(1),
+                ),
+              ],
+            ),
+          ),
+
+          // Weekday header synchronized with firstDayOfWeek setting
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Row(
+              children: [
+                for (final label in weekdays)
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        label,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          // Calendar grid wrapped in RepaintBoundary for 60/120fps scrolling
+          Expanded(
+            child: RepaintBoundary(
+              child: GridView.builder(
+                padding: EdgeInsets.fromLTRB(
+                  14,
+                  4,
+                  14,
+                  _multiSelect ? 88 : 10,
+                ),
+                physics: const BouncingScrollPhysics(),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 7,
+                  mainAxisSpacing: settings.compactCalendar ? 5 : 7,
+                  crossAxisSpacing: settings.compactCalendar ? 5 : 7,
+                  childAspectRatio: settings.compactCalendar ? 1.05 : 0.88,
+                ),
+                itemCount: grid.length,
+                itemBuilder: (context, index) {
+                  final date = grid[index];
+                  if (date == null) return const SizedBox.shrink();
+                  final key = Shift.formatDateKey(date);
+                  final shift = shifts[key];
+                  final isToday = key == todayKey;
+                  final isSelected = _multiSelect
+                      ? _selectedKeys.contains(key)
+                      : key == selectedKey;
+                  final done = shift != null && shift.isCompletedAt(now);
+
+                  return _CalendarCell(
+                    day: date.day,
+                    shift: shift,
+                    isToday: isToday,
+                    isSelected: isSelected,
+                    isCompleted: done,
+                    compact: settings.compactCalendar,
+                    showIncome: settings.showIncomeInCells,
+                    convertPay: ctrl.shiftEstimatedPay,
+                    onTap: () {
+                      if (_multiSelect) {
+                        setState(() {
+                          if (!_selectedKeys.add(key)) {
+                            _selectedKeys.remove(key);
+                          }
+                        });
+                      } else {
+                        setState(() => _selectedDate = date);
+                      }
+                    },
+                    onLongPress: () {
+                      if (!_multiSelect) {
+                        setState(() {
+                          _multiSelect = true;
+                          _selectedKeys
+                            ..clear()
+                            ..add(key);
+                        });
+                      }
+                    },
+                  );
+                },
+              ),
+            ),
+          ),
+
+          // Bottom action or selected day summary
+          if (_multiSelect)
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              color: c.canvas,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => setState(() {
+                        _multiSelect = false;
+                        _selectedKeys.clear();
+                      }),
+                      child: const Text('Отмена'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: _selectedKeys.isEmpty
+                          ? null
+                          : () async {
+                              final keys = _selectedKeys.toList()..sort();
+                              await showShiftEditorSheet(
+                                context,
+                                controller: ctrl,
+                                dateKeys: keys,
+                              );
+                              if (mounted) {
+                                setState(() {
+                                  _multiSelect = false;
+                                  _selectedKeys.clear();
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.edit_calendar_rounded, size: 18),
+                      label: Text('Назначить (${_selectedKeys.length})'),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            _SelectedDayPanel(
+              date: _selectedDate,
+              shift: selectedShift,
+              controller: ctrl,
+              onEdit: () => showShiftEditorSheet(
+                context,
+                controller: ctrl,
+                dateKeys: [selectedKey],
+                initialShift: selectedShift,
+              ),
+              onDelete: selectedShift == null
+                  ? null
+                  : () => ctrl.deleteShift(selectedKey),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CalendarCell extends StatelessWidget {
+  const _CalendarCell({
+    required this.day,
+    required this.shift,
+    required this.isToday,
+    required this.isSelected,
+    required this.isCompleted,
+    required this.compact,
+    required this.showIncome,
+    required this.convertPay,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final int day;
+  final Shift? shift;
+  final bool isToday;
+  final bool isSelected;
+  final bool isCompleted;
+  final bool compact;
+  final bool showIncome;
+  final double Function(Shift) convertPay;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    Color bg = c.card;
+    Color fg = c.textPrimary;
+
+    if (shift != null) {
+      switch (shift!.type) {
+        case ShiftType.day:
+          bg = c.tealContainer;
+          fg = c.teal;
+        case ShiftType.night:
+          bg = c.primaryContainer;
+          fg = c.primary;
+        case ShiftType.fullDay:
+          bg = c.goldContainer;
+          fg = c.gold;
+        case ShiftType.off:
+          bg = c.cardTint;
+          fg = c.textSecondary;
+      }
+    }
+
+    final borderColor = isSelected
+        ? c.primary
+        : (isToday ? c.goldBar : Colors.transparent);
+
+    return Material(
+      color: isSelected && shift == null ? c.primaryContainer : bg,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: borderColor,
+              width: isSelected || isToday ? 2 : 0,
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    '$day',
+                    style: TextStyle(
+                      fontSize: compact ? 13.5 : 14.5,
+                      fontWeight: shift != null || isToday
+                          ? FontWeight.w800
+                          : FontWeight.w500,
+                      color: fg,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (isCompleted && shift != null && shift!.type.isWorking)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 2),
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        size: 9,
+                        color: c.primary,
+                      ),
+                    ),
+                ],
+              ),
+              if (!compact && shift != null) ...[
+                const SizedBox(height: 1),
+                Text(
+                  showIncome && shift!.type.isWorking && shift!.totalIncome > 0
+                      ? AppFormatters.cellMoney(convertPay(shift!))
+                      : shift!.type.shortLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.clip,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg.withValues(alpha: 0.9),
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectedDayPanel extends StatelessWidget {
+  const _SelectedDayPanel({
+    required this.date,
+    required this.shift,
+    required this.controller,
+    required this.onEdit,
+    this.onDelete,
+  });
+
+  final DateTime date;
+  final Shift? shift;
+  final AppController controller;
+  final VoidCallback onEdit;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    final cur = controller.activeCurrency;
+    final s = shift;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: s == null
+                  ? c.cardTint
+                  : switch (s.type) {
+                      ShiftType.day => c.tealContainer,
+                      ShiftType.night => c.primaryContainer,
+                      ShiftType.fullDay => c.goldContainer,
+                      ShiftType.off => c.cardTint,
+                    },
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              s?.type.icon ?? Icons.add_rounded,
+              color: s == null
+                  ? c.textSecondary
+                  : switch (s.type) {
+                      ShiftType.day => c.teal,
+                      ShiftType.night => c.primary,
+                      ShiftType.fullDay => c.gold,
+                      ShiftType.off => c.textSecondary,
+                    },
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  AppFormatters.dayFullMonth(date),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 2),
+                if (s == null)
+                  Text(
+                    'Нет записи — нажмите, чтобы добавить',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else if (s.type == ShiftType.off)
+                  Text(
+                    s.note.isNotEmpty ? 'Выходной · ${s.note}' : 'Выходной день',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  Text(
+                    '${s.type.label} · ${s.startTime}–${s.endTime} (${AppFormatters.hours(s.durationHours)})'
+                    '${s.totalIncome > 0 ? ' · ${AppFormatters.money(controller.shiftEstimatedPay(s), cur)}' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                if (s != null && s.note.isNotEmpty && s.type.isWorking)
+                  Text(
+                    s.note,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: c.textPrimary.withValues(alpha: 0.72),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (onDelete != null)
+            IconButton(
+              tooltip: 'Удалить',
+              onPressed: onDelete,
+              icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.danger),
+            ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+            ),
+            onPressed: onEdit,
+            child: Text(s == null ? 'Добавить' : 'Изменить'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CircleArrow extends StatelessWidget {
+  const _CircleArrow({required this.icon, required this.onTap});
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return Material(
+      color: c.card,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Icon(icon, size: 22, color: c.textPrimary),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniChip extends StatelessWidget {
+  const _MiniChip({required this.label, required this.value, this.color});
+  final String label;
+  final String value;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w800,
+            color: color ?? c.textPrimary,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        Text(label, style: TextStyle(fontSize: 10.5, color: c.textSecondary)),
+      ],
+    );
+  }
+}
