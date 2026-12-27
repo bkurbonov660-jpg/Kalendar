@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/calculators/shift_calculator.dart';
+import '../../../../domain/models/app_settings.dart';
 import '../../../../domain/models/shift.dart';
 import '../../../core/app_controller.dart';
 import '../../../core/app_theme.dart';
@@ -11,13 +12,16 @@ import '../../../core/widgets/currency_picker_button.dart';
 import '../../../core/widgets/help_sheet.dart';
 import '../../../core/widgets/onboarding_dialog.dart';
 import '../../calendar/views/auto_fill_sheet.dart';
+import '../../calendar/views/close_shift_sheet.dart';
 import '../../calendar/views/shift_editor_sheet.dart';
 import '../../help/views/faq_screen.dart';
 import '../../help/views/guide_screen.dart';
 import '../../money/views/goal_editor_sheet.dart';
 
-/// Home screen («Сегодня») with Finora-style zero-confusion welcome view
-/// and live shift + finance dashboard once the user has data.
+/// Home screen («Сегодня») with unmistakable clarity:
+/// - Main hero: EARNED (confirmed/closed shifts or closed monthly salary).
+/// - Small card/pill right under: EXPECTED (planned shifts not yet closed).
+/// - 1-tap «Закрыть смену» card that opens the split preview sheet.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({
     super.key,
@@ -65,7 +69,7 @@ class HomeScreen extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              'Правило: ${controller.settings.splitMainGoalPct}% цель · ${controller.settings.splitEmergencyPct}% подушка · ${controller.settings.splitExpensesPct}% жизнь',
+              'Правило: ${controller.settings.splitMainGoalPct}% цель · ${controller.settings.splitEmergencyPct}% подушка · ${controller.settings.splitExpensesPct}% расходы',
               style: Theme.of(ctx).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
@@ -75,7 +79,7 @@ class HomeScreen extends StatelessWidget {
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
                 labelText: 'Сумма дохода (${cur.symbol})',
-                hintText: 'Например, 15000',
+                hintText: 'Например, 5000',
               ),
             ),
             const SizedBox(height: 16),
@@ -124,6 +128,7 @@ class HomeScreen extends StatelessWidget {
               context,
               onStartTour: () => showOnboardingSheet(
                 context,
+                controller: controller,
                 onComplete: () => controller.setOnboardingDone(true),
                 onQuickAutoFill: () =>
                     showAutoFillSheet(context, controller: controller),
@@ -142,7 +147,8 @@ class HomeScreen extends StatelessWidget {
       body: RefreshIndicator(
         color: c.primary,
         onRefresh: () => controller.refreshRates(userInitiated: true),
-        child: controller.hasAnyData
+        child: controller.hasAnyData ||
+                controller.settings.monthlySalary > 0
             ? _ActiveDashboard(
                 controller: controller,
                 onNavigateTab: onNavigateTab,
@@ -161,11 +167,13 @@ class _CleanWelcomeView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final payMode = controller.settings.payMode;
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
       children: [
         Text(
-          'Смены, доход\nи цели — в одном месте',
+          'Смены, доход\nи цели — просто',
           style: TextStyle(
             fontSize: 28,
             fontWeight: FontWeight.w800,
@@ -176,32 +184,81 @@ class _CleanWelcomeView extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          'Спокойный календарь без таблиц и рекламы. Всё хранится только на вашем телефоне.',
+          'Выберите, как вы зарабатываете, чтобы мы правильно считали деньги.',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
-        const SizedBox(height: 22),
-        const _StepItem(
-          num: '1',
-          title: 'Заполните график за 10 секунд',
-          subtitle: '2/2, День/Ночь, 5/2, Сутки/3 или свой цикл со ставкой',
-        ),
+        const SizedBox(height: 16),
+        for (final mode in PayMode.values) ...[
+          Material(
+            color: payMode == mode ? c.primaryContainer : c.card,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => controller.setPayMode(mode),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: payMode == mode ? c.primary : Colors.transparent,
+                    width: 1.8,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      mode.icon,
+                      color: payMode == mode ? c.primary : c.textSecondary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            mode.label,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            mode.description,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (payMode == mode)
+                      Icon(Icons.check_circle_rounded, color: c.primary),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         const SizedBox(height: 14),
-        const _StepItem(
-          num: '2',
-          title: 'Видьте доход, часы и налог',
-          subtitle: 'Автопрогноз месяца, премии, переработки и вычеты',
-        ),
-        const SizedBox(height: 14),
-        const _StepItem(
-          num: '3',
-          title: 'Держите цели и траты под рукой',
-          subtitle: 'Подушка безопасности, расходы и 8 валют с живыми курсами',
-        ),
-        const SizedBox(height: 26),
         FilledButton.icon(
-          onPressed: () => showAutoFillSheet(context, controller: controller),
-          icon: const Icon(Icons.auto_awesome_rounded, size: 19),
-          label: const Text('Заполнить график смен'),
+          onPressed: () {
+            if (payMode == PayMode.monthly) {
+              showCloseMonthlySalarySheet(
+                context,
+                controller: controller,
+                month: DateTime.now(),
+              );
+            } else {
+              showAutoFillSheet(context, controller: controller);
+            }
+          },
+          icon: Icon(
+            payMode == PayMode.monthly
+                ? Icons.account_balance_wallet_outlined
+                : Icons.auto_awesome_rounded,
+            size: 19,
+          ),
+          label: Text(
+            payMode == PayMode.monthly
+                ? 'Указать зарплату за месяц'
+                : 'Заполнить график смен',
+          ),
         ),
         const SizedBox(height: 10),
         OutlinedButton.icon(
@@ -213,65 +270,21 @@ class _CleanWelcomeView extends StatelessWidget {
           icon: const Icon(Icons.add_rounded, size: 19),
           label: const Text('Добавить одну смену'),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         Center(
           child: TextButton.icon(
             onPressed: () => showOnboardingSheet(
               context,
+              controller: controller,
               onComplete: () => controller.setOnboardingDone(true),
               onQuickAutoFill: () =>
                   showAutoFillSheet(context, controller: controller),
             ),
             icon: Icon(Icons.play_circle_outline_rounded, size: 18, color: c.gold),
             label: Text(
-              'Показать краткое обучение (3 шага)',
+              'Как это работает (3 шага)',
               style: TextStyle(color: c.textSecondary, fontWeight: FontWeight.w600),
             ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _StepItem extends StatelessWidget {
-  const _StepItem({
-    required this.num,
-    required this.title,
-    required this.subtitle,
-  });
-
-  final String num;
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.ritm;
-    return Row(
-      children: [
-        Container(
-          width: 32,
-          height: 32,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: c.cardTint, shape: BoxShape.circle),
-          child: Text(
-            num,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: c.primary,
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
-              Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-            ],
           ),
         ),
       ],
@@ -315,30 +328,39 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
   Widget build(BuildContext context) {
     final c = context.ritm;
     final ctrl = widget.controller;
+    final s = ctrl.settings;
     final cur = ctrl.activeCurrency;
     final now = DateTime.now();
     final todayKey = Shift.formatDateKey(now);
     final todayShift = ctrl.shifts[todayKey];
     final nextInfo = ShiftCalculator.nextOrActiveShift(ctrl.shifts, now: now);
+    final pendingShift = ShiftCalculator.nextShiftToClose(ctrl.shifts, now: now);
     final stats = ShiftCalculator.statsForPeriod(
       ctrl.shifts,
       reference: now,
       isYearView: false,
       now: now,
     );
-    final monthIncome = ctrl.convertFromPrimary(stats.totalIncome);
-    final forecastIncome = ctrl.convertFromPrimary(stats.forecastIncome);
+
+    final isMonthly = s.payMode == PayMode.monthly;
+    final salaryClosed = s.isSalaryClosedForMonth(now);
+    final monthlySalary = ctrl.convertFromPrimary(s.monthlySalary);
+
+    // Hero shows ONLY CONFIRMED/EARNED money!
+    final earnedDisplay = isMonthly
+        ? (salaryClosed ? monthlySalary : 0.0)
+        : ctrl.convertFromPrimary(stats.earnedIncome);
+    final expectedDisplay = isMonthly
+        ? (salaryClosed ? 0.0 : monthlySalary)
+        : ctrl.convertFromPrimary(stats.plannedIncome);
+
     final primaryGoal = ctrl.primaryGoal;
     final plan = ctrl.plan;
-    final expensesMonthly = plan.recurringExpensesMonthly;
-    final coverRatio = expensesMonthly > 0
-        ? (forecastIncome / expensesMonthly).clamp(0.0, 1.0)
-        : 0.0;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
       children: [
-        // Live countdown pill (replaces unused NextShiftWidget from old script!)
+        // 1. Live countdown pill
         if (nextInfo != null) ...[
           Material(
             color: nextInfo.isActive ? c.primaryContainer : c.goldContainer,
@@ -375,44 +397,25 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                         ),
                       ),
                     ),
-                    if (ctrl.settings.streakCount > 0)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.card.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Text(
-                          '${ctrl.settings.streakCount} дн.',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: c.textPrimary,
-                          ),
-                        ),
-                      ),
                   ],
                 ),
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
         ],
 
-        // Hero month earnings directly on canvas (Finora style)
+        // 2. Hero: CONFIRMED earned money
         Row(
           children: [
             Expanded(
               child: Text(
-                'Заработок · ${AppFormatters.monthYearCapitalized(now)}',
+                'Заработано · ${AppFormatters.monthYearCapitalized(now)}',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
             ),
             Text(
-              '${AppFormatters.shiftsRu(stats.workShifts)} · ${AppFormatters.hours(stats.totalHours)}',
+              '${stats.confirmedShifts}/${stats.workShifts} смен',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
@@ -422,44 +425,57 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
           child: Text(
-            AppFormatters.money(monthIncome, cur),
+            AppFormatters.money(earnedDisplay, cur),
             style: Theme.of(context).textTheme.displayMedium,
           ),
         ),
-        const SizedBox(height: 2),
-        Text(
-          'Прогноз до конца месяца: ${AppFormatters.money(forecastIncome, cur)}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        if (expensesMonthly > 0) ...[
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: LinearProgressIndicator(
-              value: coverRatio,
-              minHeight: 8,
-              backgroundColor: c.cardTint,
-              color: coverRatio >= 1.0 ? c.primary : c.teal,
+        const SizedBox(height: 8),
+
+        // 3. Small window right underneath: EXPECTED / PLANNED income
+        if (expectedDisplay > 0 || (!isMonthly && stats.pendingShifts > 0))
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: c.card,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.schedule_rounded, size: 17, color: c.teal),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isMonthly
+                        ? 'Оклад за месяц (ожидается)'
+                        : 'Ожидается по сменам (${stats.pendingShifts} шт.)',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: c.textPrimary,
+                    ),
+                  ),
+                ),
+                Text(
+                  AppFormatters.money(expectedDisplay, cur),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: c.teal,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            coverRatio >= 1.0
-                ? 'Покрывает постоянные траты (${AppFormatters.moneyCompact(expensesMonthly, cur)}/мес)'
-                : 'До покрытия трат (${AppFormatters.moneyCompact(expensesMonthly, cur)}): ${AppFormatters.percent(coverRatio)}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-        const SizedBox(height: 16),
 
-        // Quick action pills
+        const SizedBox(height: 14),
+
+        // 4. Quick action pills — NO wrapping!
         Row(
           children: [
             Expanded(
-              child: FilledButton.icon(
+              child: FilledButton(
                 style: FilledButton.styleFrom(
                   minimumSize: const Size(0, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
                 onPressed: () => showShiftEditorSheet(
                   context,
@@ -467,42 +483,177 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                   dateKeys: [todayKey],
                   initialShift: todayShift,
                 ),
-                icon: Icon(
-                  todayShift == null ? Icons.add_rounded : Icons.edit_rounded,
-                  size: 18,
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.add_rounded, size: 17),
+                    SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        'Смена',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
-                label: Text(todayShift == null ? 'Смена' : 'Сегодня'),
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: OutlinedButton.icon(
+              child: OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(0, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
                 onPressed: () => showAutoFillSheet(context, controller: ctrl),
-                icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: const Text('График'),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.auto_awesome_rounded, size: 16),
+                    SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        'График',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: OutlinedButton.icon(
+              child: OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(0, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
-                onPressed: widget.onSplitIncome,
-                icon: const Icon(Icons.pie_chart_outline_rounded, size: 17),
-                label: const Text('Доход'),
+                onPressed: isMonthly
+                    ? () => showCloseMonthlySalarySheet(
+                        context,
+                        controller: ctrl,
+                        month: now,
+                      )
+                    : widget.onSplitIncome,
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.pie_chart_outline_rounded, size: 16),
+                    SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        'Доход',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
 
-        // Today's shift card
+        // 5. Explicit Close Shift / Receive Monthly Salary prompt card
+        if (isMonthly && !salaryClosed) ...[
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: c.primaryContainer,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.account_balance_wallet_outlined, color: c.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Зарплата за месяц',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        s.monthlySalary > 0
+                            ? 'Подтвердите получение ${AppFormatters.money(monthlySalary, cur)}'
+                            : 'Укажите сумму оклада',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  onPressed: () => showCloseMonthlySalarySheet(
+                    context,
+                    controller: ctrl,
+                    month: now,
+                  ),
+                  child: const Text('Получил'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ] else if (!isMonthly && pendingShift != null) ...[
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: c.goldContainer,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle_outline_rounded, color: c.gold),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Закрыть смену · ${pendingShift.date != null ? AppFormatters.dayMonth(pendingShift.date!) : ''}',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        pendingShift.totalIncome > 0
+                            ? '${AppFormatters.money(ctrl.shiftEstimatedPay(pendingShift), cur)} → разделим по целям'
+                            : 'Укажите, сколько заработали за день',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.goldBar,
+                    foregroundColor: c.onGold,
+                    minimumSize: const Size(0, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  onPressed: () => showCloseShiftSheet(
+                    context,
+                    controller: ctrl,
+                    shift: pendingShift,
+                  ),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+
+        // 6. Today card
         Material(
           color: c.card,
           borderRadius: BorderRadius.circular(20),
@@ -519,31 +670,23 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
               child: Row(
                 children: [
                   Container(
-                    width: 46,
-                    height: 46,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
                       color: todayShift == null
                           ? c.cardTint
-                          : (todayShift.type == ShiftType.day
-                                ? c.tealContainer
-                                : (todayShift.type == ShiftType.night
-                                      ? c.primaryContainer
-                                      : (todayShift.type == ShiftType.fullDay
-                                            ? c.goldContainer
-                                            : c.cardTint))),
+                          : (todayShift.isConfirmed
+                                ? c.primaryContainer
+                                : c.tealContainer),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Icon(
-                      todayShift?.type.icon ?? Icons.calendar_today_rounded,
+                      todayShift?.isConfirmed == true
+                          ? Icons.check_circle_rounded
+                          : (todayShift?.type.icon ?? Icons.calendar_today_rounded),
                       color: todayShift == null
                           ? c.textSecondary
-                          : (todayShift.type == ShiftType.day
-                                ? c.teal
-                                : (todayShift.type == ShiftType.night
-                                      ? c.primary
-                                      : (todayShift.type == ShiftType.fullDay
-                                            ? c.gold
-                                            : c.textSecondary))),
+                          : (todayShift.isConfirmed ? c.primary : c.teal),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -563,18 +706,19 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                                     : '${todayShift.type.label} · ${todayShift.startTime}–${todayShift.endTime}'),
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        if (todayShift != null &&
-                            todayShift.type.isWorking &&
-                            todayShift.totalIncome > 0)
+                        if (todayShift != null && todayShift.type.isWorking)
                           Text(
-                            AppFormatters.money(
-                              ctrl.shiftEstimatedPay(todayShift),
-                              cur,
-                            ),
+                            todayShift.isConfirmed
+                                ? 'Закрыта · ${AppFormatters.money(ctrl.shiftEstimatedPay(todayShift), cur)}'
+                                : (todayShift.totalIncome > 0
+                                      ? 'Ожидается · ${AppFormatters.money(ctrl.shiftEstimatedPay(todayShift), cur)}'
+                                      : 'Нажмите после смены, чтобы внести сумму'),
                             style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: c.primary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: todayShift.isConfirmed
+                                  ? c.primary
+                                  : c.textSecondary,
                             ),
                           ),
                       ],
@@ -588,7 +732,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
         ),
         const SizedBox(height: 12),
 
-        // Primary goal card (if set)
+        // 7. Primary goal card
         if (primaryGoal != null)
           Material(
             color: c.card,
@@ -680,16 +824,14 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                 child: Icon(Icons.flag_outlined, color: c.primary),
               ),
               title: const Text('Поставить цель'),
-              subtitle: const Text('Узнайте, сколько смен нужно до мечты'),
+              subtitle: const Text('Чтобы деньги со смен копились на мечту'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => showGoalEditorSheet(context, controller: ctrl),
             ),
           ),
 
-        const SizedBox(height: 12),
-
-        // Tax plan quick summary card
-        if (plan.totalNetNeededMonthly > 0)
+        if (plan.totalNetNeededMonthly > 0) ...[
+          const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -702,7 +844,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Нужно заработать в месяц (с налогом ${(plan.taxRate * 100).round()}%): ${AppFormatters.money(plan.totalGrossNeededMonthly, cur)}',
+                    'Нужно в месяц (налог ${(plan.taxRate * 100).round()}%): ${AppFormatters.money(plan.totalGrossNeededMonthly, cur)}',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
@@ -714,6 +856,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
               ],
             ),
           ),
+        ],
       ],
     );
   }

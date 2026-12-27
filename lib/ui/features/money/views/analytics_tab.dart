@@ -32,7 +32,8 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
       isYearView: _isYear,
       now: now,
     );
-    final total = ctrl.convertFromPrimary(stats.totalIncome);
+    final earned = ctrl.convertFromPrimary(stats.earnedIncome);
+    final planned = ctrl.convertFromPrimary(stats.plannedIncome);
     final forecast = ctrl.convertFromPrimary(stats.forecastIncome);
     final base = ctrl.convertFromPrimary(stats.baseIncome);
     final bonus = ctrl.convertFromPrimary(stats.bonusIncome);
@@ -87,7 +88,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
               Row(
                 children: [
                   Text(
-                    _isYear ? 'ДОХОД ЗА ГОД' : 'ДОХОД ЗА МЕСЯЦ',
+                    _isYear ? 'ЗАРАБОТАНО ЗА ГОД' : 'ЗАРАБОТАНО ЗА МЕСЯЦ',
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
@@ -127,7 +128,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  AppFormatters.money(total, cur),
+                  AppFormatters.money(earned, cur),
                   style: const TextStyle(
                     fontSize: 32,
                     fontWeight: FontWeight.w800,
@@ -138,8 +139,8 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Прогноз: ${AppFormatters.money(forecast, cur)}',
-                style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+                'Ожидается по сменам: ${AppFormatters.money(planned, cur)} · План: ${AppFormatters.money(forecast, cur)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 12.5),
               ),
               const SizedBox(height: 14),
               Row(

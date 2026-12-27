@@ -191,6 +191,93 @@ class AppController extends ChangeNotifier {
     _notify(status: 'Удалено дней: ${keys.length}');
   }
 
+  /// Confirms a shift as finished, saves actual earned pay, and optionally
+  /// splits the amount across the primary goal, emergency cushion, and expenses.
+  Future<void> confirmAndCloseShift(
+    Shift shift, {
+    double? actualIncome,
+    double? actualBonus,
+    double? actualOvertime,
+    double? actualPenalty,
+    bool splitIncome = true,
+  }) async {
+    final closed = shift.copyWith(
+      income: actualIncome ?? shift.income,
+      bonus: actualBonus ?? shift.bonus,
+      overtime: actualOvertime ?? shift.overtime,
+      penalty: actualPenalty ?? shift.penalty,
+      isConfirmed: true,
+      confirmedAt: DateTime.now(),
+    );
+    _shifts = {..._shifts, closed.dateKey: closed};
+    await repository.saveShift(closed);
+    await _bumpStreak();
+
+    final earnedPrimary = closed.totalIncome;
+    if (splitIncome && earnedPrimary > 0) {
+      final earnedDisplay = convertFromPrimary(earnedPrimary);
+      await applyIncomeSplit(earnedDisplay);
+      _pendingStatus =
+          'Смена закрыта и распределена (${_settings.splitMainGoalPct}% / ${_settings.splitEmergencyPct}% / ${_settings.splitExpensesPct}%)';
+    } else {
+      _pendingStatus = 'Смена закрыта';
+    }
+    _invalidateCaches();
+    notifyListeners();
+  }
+
+  Future<void> reopenShift(Shift shift) async {
+    final reopened = shift.copyWith(
+      isConfirmed: false,
+      clearConfirmedAt: true,
+    );
+    _shifts = {..._shifts, reopened.dateKey: reopened};
+    await repository.saveShift(reopened);
+    _notify(status: 'Смена снова открыта');
+  }
+
+  Future<void> setPayMode(PayMode mode, {double? monthlySalary}) async {
+    await updateSettings(
+      _settings.copyWith(
+        payMode: mode,
+        monthlySalary: monthlySalary ?? _settings.monthlySalary,
+      ),
+      status: 'Режим оплаты: ${mode.shortLabel}',
+    );
+  }
+
+  Future<void> setMonthlySalary(double amount) async {
+    await updateSettings(
+      _settings.copyWith(monthlySalary: amount),
+      status: 'Оклад сохранён',
+    );
+  }
+
+  Future<void> closeMonthlySalary(
+    DateTime month, {
+    required double amountInPrimary,
+    bool splitIncome = true,
+  }) async {
+    final monthKey =
+        '${month.year.toString().padLeft(4, '0')}-${month.month.toString().padLeft(2, '0')}';
+    _settings = _settings.copyWith(
+      monthlySalary: amountInPrimary,
+      lastClosedSalaryMonth: monthKey,
+    );
+    await repository.saveSettings(_settings);
+    await _bumpStreak();
+
+    if (splitIncome && amountInPrimary > 0) {
+      await applyIncomeSplit(convertFromPrimary(amountInPrimary));
+      _pendingStatus =
+          'Зарплата получена и распределена (${_settings.splitMainGoalPct}% / ${_settings.splitEmergencyPct}% / ${_settings.splitExpensesPct}%)';
+    } else {
+      _pendingStatus = 'Зарплата за месяц отмечена';
+    }
+    _invalidateCaches();
+    notifyListeners();
+  }
+
   Future<void> _bumpStreak() async {
     final next = FinanceCalculator.nextStreak(
       currentStreak: _settings.streakCount,
@@ -458,14 +545,33 @@ class AppController extends ChangeNotifier {
       convertFromPrimary(shift.totalIncome);
 
   double recent30DayIncomeInDisplay({DateTime? now}) {
+    if (_settings.payMode == PayMode.monthly && _settings.monthlySalary > 0) {
+      return convertFromPrimary(_settings.monthlySalary);
+    }
     final clock = now ?? DateTime.now();
     final start = clock.subtract(const Duration(days: 30));
-    final raw = ShiftCalculator.incomeInRange(_shifts, start, clock);
+    final confirmed = ShiftCalculator.incomeInRange(
+      _shifts,
+      start,
+      clock,
+      confirmedOnly: true,
+    );
+    final raw = confirmed > 0
+        ? confirmed
+        : ShiftCalculator.incomeInRange(_shifts, start, clock);
     return convertFromPrimary(raw);
   }
 
   double incomeForTaxPeriod(TaxPeriod period, {DateTime? now}) {
     final clock = now ?? DateTime.now();
+    if (_settings.payMode == PayMode.monthly && _settings.monthlySalary > 0) {
+      final mult = switch (period) {
+        TaxPeriod.month => 1,
+        TaxPeriod.quarter => 3,
+        TaxPeriod.year => 12,
+      };
+      return convertFromPrimary(_settings.monthlySalary * mult);
+    }
     late final DateTime start;
     late final DateTime end;
     switch (period) {
@@ -481,6 +587,15 @@ class AppController extends ChangeNotifier {
         start = DateTime(clock.year, 1, 1);
         end = DateTime(clock.year, 12, 31);
     }
-    return convertFromPrimary(ShiftCalculator.incomeInRange(_shifts, start, end));
+    final confirmed = ShiftCalculator.incomeInRange(
+      _shifts,
+      start,
+      end,
+      confirmedOnly: true,
+    );
+    final raw = confirmed > 0
+        ? confirmed
+        : ShiftCalculator.incomeInRange(_shifts, start, end);
+    return convertFromPrimary(raw);
   }
 }

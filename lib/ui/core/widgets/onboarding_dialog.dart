@@ -1,93 +1,53 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../domain/models/app_settings.dart';
+import '../app_controller.dart';
 import '../app_theme.dart';
 
-/// Crisp, zero-clutter 3-slide interactive onboarding sheet so any new user
-/// immediately understands what Ritm does and where every tool lives.
+/// Opens a crisp, full-screen 3-step onboarding route (zero bottom-sheet clipping!).
 Future<void> showOnboardingSheet(
   BuildContext context, {
+  AppController? controller,
   required VoidCallback onComplete,
   required VoidCallback onQuickAutoFill,
 }) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    isDismissible: true,
-    enableDrag: true,
-    backgroundColor: context.ritm.card,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-    ),
-    builder: (ctx) => _OnboardingContent(
-      onComplete: () {
-        Navigator.of(ctx).pop();
-        onComplete();
-      },
-      onQuickAutoFill: () {
-        Navigator.of(ctx).pop();
-        onComplete();
-        onQuickAutoFill();
-      },
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => _OnboardingScreen(
+        controller: controller,
+        onComplete: onComplete,
+        onQuickAutoFill: onQuickAutoFill,
+      ),
     ),
   );
 }
 
-class _OnboardingContent extends StatefulWidget {
-  const _OnboardingContent({
+class _OnboardingScreen extends StatefulWidget {
+  const _OnboardingScreen({
+    this.controller,
     required this.onComplete,
     required this.onQuickAutoFill,
   });
 
+  final AppController? controller;
   final VoidCallback onComplete;
   final VoidCallback onQuickAutoFill;
 
   @override
-  State<_OnboardingContent> createState() => _OnboardingContentState();
+  State<_OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingContentState extends State<_OnboardingContent> {
+class _OnboardingScreenState extends State<_OnboardingScreen> {
   final PageController _pageController = PageController();
   int _page = 0;
+  late PayMode _selectedMode;
 
-  static const _slides = [
-    (
-      badge: 'Шаг 1 из 3',
-      title: 'График смен за 10 секунд',
-      body:
-          'Заполняйте календарь циклами (2/2, День/Ночь, 5/2, Сутки/3) сразу со ставкой и временем — без ручного ввода каждого дня.',
-      points: [
-        ('День, ночь, сутки, выходной', Icons.calendar_month_rounded),
-        ('Таймер до следующей смены', Icons.timer_outlined),
-        ('Массовый выбор нескольких дат', Icons.checklist_rounded),
-      ],
-      accent: 'teal',
-    ),
-    (
-      badge: 'Шаг 2 из 3',
-      title: 'Видно реальный доход и налог',
-      body:
-          'Считаем оклад, премии, переработки, штрафы и прогноз на месяц. Внутри — налоговый калькулятор (0%, 6%, 13% или свой %).',
-      points: [
-        ('Графики дохода и переработок', Icons.show_chart_rounded),
-        ('Автопрогноз до конца месяца', Icons.trending_up_rounded),
-        ('Экспорт налогового отчёта', Icons.ios_share_rounded),
-      ],
-      accent: 'primary',
-    ),
-    (
-      badge: 'Шаг 3 из 3',
-      title: 'Цели, траты и полная приватность',
-      body:
-          'Ставьте цели, копите подушку безопасности и ведите регулярные траты. Все данные хранятся только на вашем телефоне — без серверов и рекламы.',
-      points: [
-        ('Финансовые цели и «Что если?»', Icons.flag_rounded),
-        ('8 валют с живыми курсами ЦБ РФ', Icons.currency_exchange_rounded),
-        ('Бэкап в JSON в любой момент', Icons.backup_outlined),
-      ],
-      accent: 'gold',
-    ),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _selectedMode = widget.controller?.settings.payMode ?? PayMode.daily;
+  }
 
   @override
   void dispose() {
@@ -95,178 +55,417 @@ class _OnboardingContentState extends State<_OnboardingContent> {
     super.dispose();
   }
 
+  Future<void> _finish({bool openAutoFill = false}) async {
+    if (widget.controller != null) {
+      await widget.controller!.setPayMode(_selectedMode);
+    }
+    if (mounted) Navigator.of(context).pop();
+    widget.onComplete();
+    if (openAutoFill) widget.onQuickAutoFill();
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
-    final isLast = _page == _slides.length - 1;
+    final isLast = _page == 2;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        14,
-        20,
-        sheetBottomPadding(context, min: 20),
+    return Scaffold(
+      backgroundColor: c.canvas,
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Top bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 12, 4),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      'assets/images/ritm_icon.png',
+                      width: 26,
+                      height: 26,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text('Ritm', style: Theme.of(context).textTheme.titleLarge),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => _finish(),
+                    child: Text(
+                      'Пропустить',
+                      style: TextStyle(color: c.textSecondary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Full-height flexible PageView — every slide scrolls safely if screen is short.
+            Expanded(
+              child: PageView(
+                controller: _pageController,
+                onPageChanged: (i) => setState(() => _page = i),
+                children: [
+                  _SlidePayMode(
+                    selectedMode: _selectedMode,
+                    onSelect: (m) => setState(() => _selectedMode = m),
+                  ),
+                  const _SlideCloseShift(),
+                  _SlideReady(payMode: _selectedMode),
+                ],
+              ),
+            ),
+
+            // Bottom indicator + navigation buttons
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (int i = 0; i < 3; i++)
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          width: _page == i ? 26 : 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: _page == i ? c.primary : c.border,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  if (!isLast)
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () => _pageController.nextPage(
+                          duration: const Duration(milliseconds: 260),
+                          curve: Curves.easeOutCubic,
+                        ),
+                        child: const Text('Дальше'),
+                      ),
+                    )
+                  else ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () => _finish(openAutoFill: true),
+                        icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                        label: Text(
+                          _selectedMode == PayMode.monthly
+                              ? 'Открыть календарь'
+                              : 'Заполнить график смен',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () => _finish(),
+                        child: const Text('Начать работу'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _SlidePayMode extends StatelessWidget {
+  const _SlidePayMode({required this.selectedMode, required this.onSelect});
+
+  final PayMode selectedMode;
+  final ValueChanged<PayMode> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 38,
-            height: 4,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: c.border,
+              color: c.primaryContainer,
               borderRadius: BorderRadius.circular(99),
+            ),
+            child: Text(
+              'Шаг 1 из 3',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: c.primary,
+              ),
             ),
           ),
           const SizedBox(height: 14),
-          Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.asset(
-                  'assets/images/ritm_icon.png',
-                  width: 26,
-                  height: 26,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text('Знакомство с Ritm', style: Theme.of(context).textTheme.titleMedium),
-              const Spacer(),
-              TextButton(
-                onPressed: widget.onComplete,
-                child: Text(
-                  'Пропустить',
-                  style: TextStyle(color: c.textSecondary),
-                ),
-              ),
-            ],
+          Text(
+            'Как вы получаете\nзарплату?',
+            style: Theme.of(context).textTheme.displaySmall,
           ),
           const SizedBox(height: 8),
-          SizedBox(
-            height: 310,
-            child: PageView.builder(
-              controller: _pageController,
-              itemCount: _slides.length,
-              onPageChanged: (i) => setState(() => _page = i),
-              itemBuilder: (context, index) {
-                final s = _slides[index];
-                final tintBg = switch (s.accent) {
-                  'teal' => c.tealContainer,
-                  'gold' => c.goldContainer,
-                  _ => c.primaryContainer,
-                };
-                final tintFg = switch (s.accent) {
-                  'teal' => c.teal,
-                  'gold' => c.gold,
-                  _ => c.primary,
-                };
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: tintBg,
-                        borderRadius: BorderRadius.circular(99),
-                      ),
-                      child: Text(
-                        s.badge,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: tintFg,
-                        ),
-                      ),
+          Text(
+            'Выберите подходящий вариант — поменять можно в любой момент в «Ещё».',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 20),
+          for (final mode in PayMode.values) ...[
+            Material(
+              color: selectedMode == mode ? c.primaryContainer : c.card,
+              borderRadius: BorderRadius.circular(18),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => onSelect(mode),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: selectedMode == mode ? c.primary : c.border,
+                      width: selectedMode == mode ? 2 : 1,
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      s.title,
-                      style: Theme.of(context).textTheme.displaySmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(s.body, style: Theme.of(context).textTheme.bodyMedium),
-                    const SizedBox(height: 18),
-                    for (final item in s.points) ...[
+                  ),
+                  child: Row(
+                    children: [
                       Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
+                        width: 42,
+                        height: 42,
                         decoration: BoxDecoration(
-                          color: c.cardTint,
-                          borderRadius: BorderRadius.circular(14),
+                          color: selectedMode == mode ? c.card : c.cardTint,
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Row(
+                        child: Icon(
+                          mode.icon,
+                          color: selectedMode == mode
+                              ? c.primary
+                              : c.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(item.$2, size: 19, color: tintFg),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                item.$1,
-                                style: Theme.of(context).textTheme.bodyLarge,
-                              ),
+                            Text(
+                              mode.label,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              mode.description,
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
                         ),
                       ),
+                      if (selectedMode == mode)
+                        Icon(Icons.check_circle_rounded, color: c.primary),
                     ],
-                  ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (int i = 0; i < _slides.length; i++)
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  width: _page == i ? 24 : 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _page == i ? c.primary : c.border,
-                    borderRadius: BorderRadius.circular(99),
                   ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          if (!isLast)
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: () => _pageController.nextPage(
-                  duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutCubic,
-                ),
-                child: const Text('Дальше'),
-              ),
-            )
-          else ...[
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: widget.onQuickAutoFill,
-                icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                label: const Text('Заполнить график смен'),
               ),
             ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: widget.onComplete,
-                child: const Text('Осмотреться самостоятельно'),
-              ),
-            ),
+            const SizedBox(height: 10),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SlideCloseShift extends StatelessWidget {
+  const _SlideCloseShift();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.goldContainer,
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: Text(
+              'Шаг 2 из 3',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: c.gold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'Деньги засчитываются\nпосле смены',
+            style: Theme.of(context).textTheme.displaySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Пока смена не закрыта — сумма видна как «Ожидается». Отработали и уверены? Нажмите «Закрыть смену».',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 20),
+          _InfoCard(
+            icon: Icons.schedule_rounded,
+            iconColor: c.teal,
+            bg: c.tealContainer,
+            title: '1. План (Ожидается)',
+            subtitle: 'Заранее видно, сколько вы заработаете по графику.',
+          ),
+          const SizedBox(height: 10),
+          _InfoCard(
+            icon: Icons.check_circle_outline_rounded,
+            iconColor: c.gold,
+            bg: c.goldContainer,
+            title: '2. Закрыть смену',
+            subtitle: 'Подтвердите сумму — её можно поправить перед закрытием.',
+          ),
+          const SizedBox(height: 10),
+          _InfoCard(
+            icon: Icons.pie_chart_outline_rounded,
+            iconColor: c.primary,
+            bg: c.primaryContainer,
+            title: '3. Всё само делится',
+            subtitle: 'Деньги сразу распределяются на цель, подушку и расходы.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SlideReady extends StatelessWidget {
+  const _SlideReady({required this.payMode});
+  final PayMode payMode;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.tealContainer,
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: Text(
+              'Шаг 3 из 3',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: c.teal,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'Всё понятно\nс первого экрана',
+            style: Theme.of(context).textTheme.displaySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Выбран режим: «${payMode.label}». Все 4 вкладки внизу подписаны простыми словами.',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 20),
+          _InfoCard(
+            icon: Icons.bolt_rounded,
+            iconColor: c.primary,
+            bg: c.primaryContainer,
+            title: 'Сегодня',
+            subtitle: 'Заработано, ожидается, ближайшая смена и кнопка «Закрыть».',
+          ),
+          const SizedBox(height: 10),
+          _InfoCard(
+            icon: Icons.calendar_month_rounded,
+            iconColor: c.teal,
+            bg: c.tealContainer,
+            title: 'Календарь',
+            subtitle: 'Автозаполнение циклов (2/2, 5/2, свой) и выбор дат.',
+          ),
+          const SizedBox(height: 10),
+          _InfoCard(
+            icon: Icons.insights_rounded,
+            iconColor: c.gold,
+            bg: c.goldContainer,
+            title: 'Деньги',
+            subtitle: 'Аналитика, цели, подушка, расходы и налоги.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoCard extends StatelessWidget {
+  const _InfoCard({
+    required this.icon,
+    required this.iconColor,
+    required this.bg,
+    required this.title,
+    required this.subtitle,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final Color bg;
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: iconColor, size: 21),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 2),
+                Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ),
+          ),
         ],
       ),
     );

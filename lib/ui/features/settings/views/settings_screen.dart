@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../../domain/models/app_currency.dart';
+import '../../../../domain/models/app_settings.dart';
 import '../../../core/app_controller.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
@@ -269,6 +270,52 @@ class SettingsScreen extends StatelessWidget {
           _SectionLabel('СМЕНЫ И ФИНАНСЫ'),
           _SettingsCard(
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Тип зарплаты',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<PayMode>(
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          side: BorderSide.none,
+                          backgroundColor: c.cardTint,
+                          selectedBackgroundColor: c.primaryContainer,
+                          selectedForegroundColor: c.primary,
+                        ),
+                        segments: [
+                          for (final m in PayMode.values)
+                            ButtonSegment(
+                              value: m,
+                              label: Text(
+                                m.shortLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        selected: {s.payMode},
+                        onSelectionChanged: (sel) =>
+                            controller.setPayMode(sel.first),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      s.payMode.description,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              _Div(c),
               ListTile(
                 leading: _BadgeIcon(Icons.layers_outlined, c.primary, c.primaryContainer),
                 title: const Text('Шаблоны смен'),
@@ -491,13 +538,7 @@ class SettingsScreen extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 20),
-          Center(
-            child: Text(
-              'Ritm · версия 6.0.0 · локально и без рекламы',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
+          const SizedBox(height: 16),
         ],
       ),
     );

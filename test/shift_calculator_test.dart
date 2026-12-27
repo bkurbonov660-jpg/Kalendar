@@ -83,5 +83,37 @@ void main() {
       expect(dec2026Sun[1], isNull);
       expect(dec2026Sun[2]?.day, 1);
     });
+
+    test('statsForPeriod separates earnedIncome from plannedIncome', () {
+      final shifts = {
+        '2026-12-01': const Shift(
+          dateKey: '2026-12-01',
+          type: ShiftType.day,
+          income: 5000,
+          isConfirmed: true,
+        ),
+        '2026-12-02': const Shift(
+          dateKey: '2026-12-02',
+          type: ShiftType.day,
+          income: 7000,
+          isConfirmed: false,
+        ),
+      };
+      final stats = ShiftCalculator.statsForPeriod(
+        shifts,
+        reference: DateTime(2026, 12, 1),
+        isYearView: false,
+        now: DateTime(2026, 12, 3),
+      );
+      expect(stats.earnedIncome, 5000);
+      expect(stats.plannedIncome, 7000);
+      expect(stats.confirmedShifts, 1);
+      expect(stats.pendingShifts, 1);
+      expect(
+        ShiftCalculator.nextShiftToClose(shifts, now: DateTime(2026, 12, 3))
+            ?.dateKey,
+        '2026-12-02',
+      );
+    });
   });
 }

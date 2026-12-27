@@ -3,6 +3,55 @@ import 'package:material_ui/material_ui.dart';
 import 'app_currency.dart';
 import 'tax_regime.dart';
 
+/// How the user gets paid:
+/// - [daily]: fixed pay per shift (e.g., 4 500 ₽/смена).
+/// - [variable]: depends on the day (e.g., 5 000 ₽ today, 7 000 ₽ tomorrow).
+/// - [monthly]: fixed monthly salary (e.g., 80 000 ₽/мес).
+enum PayMode {
+  daily(
+    id: 'daily',
+    label: 'Фикс за смену',
+    shortLabel: 'По сменам',
+    description: 'Одинаковая сумма за каждую рабочую смену',
+    icon: Icons.payments_outlined,
+  ),
+  variable(
+    id: 'variable',
+    label: 'Свободный доход',
+    shortLabel: 'Разный',
+    description: 'Сегодня 5 000 ₽, завтра 7 000 ₽ — вводите по факту',
+    icon: Icons.trending_up_rounded,
+  ),
+  monthly(
+    id: 'monthly',
+    label: 'Оклад за месяц',
+    shortLabel: 'По месяцам',
+    description: 'Одна зарплата раз в месяц (календарь считает дни и часы)',
+    icon: Icons.account_balance_wallet_outlined,
+  );
+
+  const PayMode({
+    required this.id,
+    required this.label,
+    required this.shortLabel,
+    required this.description,
+    required this.icon,
+  });
+
+  final String id;
+  final String label;
+  final String shortLabel;
+  final String description;
+  final IconData icon;
+
+  static PayMode fromId(String? id) {
+    for (final m in PayMode.values) {
+      if (m.id == id) return m;
+    }
+    return PayMode.daily;
+  }
+}
+
 /// Persisted user preferences for Ritm.
 class AppSettings {
   const AppSettings({
@@ -33,6 +82,10 @@ class AppSettings {
     this.lastActivityDate,
     this.onboardingDone = false,
     this.defaultShiftIncome = 0,
+    this.payMode = PayMode.daily,
+    this.monthlySalary = 0,
+    this.lastClosedSalaryMonth = '',
+    this.autoSplitOnClose = true,
   });
 
   final ThemeMode themeMode;
@@ -62,11 +115,21 @@ class AppSettings {
   final DateTime? lastActivityDate;
   final bool onboardingDone;
   final double defaultShiftIncome;
+  final PayMode payMode;
+  final double monthlySalary;
+  final String lastClosedSalaryMonth; // e.g. '2026-12'
+  final bool autoSplitOnClose;
 
   double get effectiveTaxRate => switch (taxRegime) {
     TaxRegime.custom => customTaxRate.clamp(0.0, 0.85),
     _ => taxRegime.defaultRate,
   };
+
+  bool isSalaryClosedForMonth(DateTime month) {
+    final key =
+        '${month.year.toString().padLeft(4, '0')}-${month.month.toString().padLeft(2, '0')}';
+    return lastClosedSalaryMonth == key;
+  }
 
   AppSettings copyWith({
     ThemeMode? themeMode,
@@ -97,6 +160,10 @@ class AppSettings {
     bool clearLastActivity = false,
     bool? onboardingDone,
     double? defaultShiftIncome,
+    PayMode? payMode,
+    double? monthlySalary,
+    String? lastClosedSalaryMonth,
+    bool? autoSplitOnClose,
   }) => AppSettings(
     themeMode: themeMode ?? this.themeMode,
     primaryCurrency: primaryCurrency ?? this.primaryCurrency,
@@ -129,6 +196,11 @@ class AppSettings {
         : (lastActivityDate ?? this.lastActivityDate),
     onboardingDone: onboardingDone ?? this.onboardingDone,
     defaultShiftIncome: defaultShiftIncome ?? this.defaultShiftIncome,
+    payMode: payMode ?? this.payMode,
+    monthlySalary: monthlySalary ?? this.monthlySalary,
+    lastClosedSalaryMonth:
+        lastClosedSalaryMonth ?? this.lastClosedSalaryMonth,
+    autoSplitOnClose: autoSplitOnClose ?? this.autoSplitOnClose,
   );
 
   Map<String, String> toKeyValueMap() => {
@@ -159,6 +231,10 @@ class AppSettings {
     'last_activity_date': lastActivityDate?.toIso8601String() ?? '',
     'onboarding_done': onboardingDone ? '1' : '0',
     'default_shift_income': defaultShiftIncome.toString(),
+    'pay_mode': payMode.id,
+    'monthly_salary': monthlySalary.toString(),
+    'last_closed_salary_month': lastClosedSalaryMonth,
+    'auto_split_on_close': autoSplitOnClose ? '1' : '0',
   };
 
   factory AppSettings.fromKeyValueMap(Map<String, String> map) {
@@ -205,6 +281,10 @@ class AppSettings {
       onboardingDone: map['onboarding_done'] == '1',
       defaultShiftIncome:
           double.tryParse(map['default_shift_income'] ?? '') ?? 0.0,
+      payMode: PayMode.fromId(map['pay_mode']),
+      monthlySalary: double.tryParse(map['monthly_salary'] ?? '') ?? 0.0,
+      lastClosedSalaryMonth: map['last_closed_salary_month'] ?? '',
+      autoSplitOnClose: (map['auto_split_on_close'] ?? '1') == '1',
     );
   }
 }

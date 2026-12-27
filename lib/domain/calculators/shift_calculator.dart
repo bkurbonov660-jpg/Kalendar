@@ -3,9 +3,13 @@ import 'dart:math' as math;
 import '../models/shift.dart';
 
 /// Aggregated statistics for a month or year.
+/// Clearly separates [earnedIncome] (confirmed/closed shifts) from
+/// [plannedIncome] (scheduled shifts not yet confirmed by the user).
 class ShiftPeriodStats {
   const ShiftPeriodStats({
     required this.totalIncome,
+    required this.earnedIncome,
+    required this.plannedIncome,
     required this.baseIncome,
     required this.bonusIncome,
     required this.overtimeIncome,
@@ -13,6 +17,8 @@ class ShiftPeriodStats {
     required this.totalHours,
     required this.overtimeHours,
     required this.workShifts,
+    required this.confirmedShifts,
+    required this.pendingShifts,
     required this.dayShifts,
     required this.nightShifts,
     required this.fullDayShifts,
@@ -23,7 +29,15 @@ class ShiftPeriodStats {
     required this.previousPeriodIncome,
   });
 
+  /// Total scheduled + earned income for the period.
   final double totalIncome;
+
+  /// ONLY shifts explicitly confirmed/closed by the user.
+  final double earnedIncome;
+
+  /// Shifts NOT yet closed (expected amount).
+  final double plannedIncome;
+
   final double baseIncome;
   final double bonusIncome;
   final double overtimeIncome;
@@ -31,6 +45,8 @@ class ShiftPeriodStats {
   final double totalHours;
   final double overtimeHours;
   final int workShifts;
+  final int confirmedShifts;
+  final int pendingShifts;
   final int dayShifts;
   final int nightShifts;
   final int fullDayShifts;
@@ -40,7 +56,7 @@ class ShiftPeriodStats {
   final double averageShiftIncome;
   final double previousPeriodIncome;
 
-  double get deltaAmount => totalIncome - previousPeriodIncome;
+  double get deltaAmount => earnedIncome - previousPeriodIncome;
 
   double get deltaPercent {
     if (previousPeriodIncome <= 0) return 0.0;
@@ -55,6 +71,7 @@ class MonthlyBucket {
   const MonthlyBucket({
     required this.month,
     required this.income,
+    required this.earnedIncome,
     required this.overtimeHours,
     required this.overtimeMoney,
     required this.shiftsCount,
@@ -62,6 +79,7 @@ class MonthlyBucket {
 
   final DateTime month;
   final double income;
+  final double earnedIncome;
   final double overtimeHours;
   final double overtimeMoney;
   final int shiftsCount;
@@ -141,6 +159,8 @@ class ShiftCalculator {
     final clock = now ?? DateTime.now();
 
     double total = 0;
+    double earned = 0;
+    double planned = 0;
     double base = 0;
     double bonus = 0;
     double otMoney = 0;
@@ -148,15 +168,17 @@ class ShiftCalculator {
     double hours = 0;
     double otHours = 0;
     int work = 0;
+    int confirmed = 0;
+    int pending = 0;
     int day = 0;
     int night = 0;
     int full = 0;
     int off = 0;
     double completedInc = 0;
-    double pastWithIncomeSum = 0;
-    int pastWithIncomeCnt = 0;
+    double knownIncSum = 0;
+    int knownIncCnt = 0;
     int futureNoIncomeCnt = 0;
-    double prevTotal = 0;
+    double prevEarned = 0;
 
     final prevMonthDate = DateTime(reference.year, reference.month - 1, 1);
 
@@ -167,8 +189,8 @@ class ShiftCalculator {
       final inPrev = isYearView
           ? d.year == reference.year - 1
           : (d.year == prevMonthDate.year && d.month == prevMonthDate.month);
-      if (inPrev) {
-        prevTotal += s.totalIncome;
+      if (inPrev && s.isConfirmed) {
+        prevEarned += s.totalIncome;
       }
 
       final inCurrent = isYearView
@@ -195,6 +217,14 @@ class ShiftCalculator {
 
       final inc = s.totalIncome;
       total += inc;
+      if (s.isConfirmed) {
+        confirmed++;
+        earned += inc;
+      } else {
+        pending++;
+        planned += inc;
+      }
+
       base += s.income;
       bonus += s.bonus;
       otMoney += s.overtime;
@@ -207,18 +237,20 @@ class ShiftCalculator {
         completedInc += inc;
       }
       if (inc > 0) {
-        pastWithIncomeSum += inc;
-        pastWithIncomeCnt++;
-      } else if (!done) {
+        knownIncSum += inc;
+        knownIncCnt++;
+      } else if (!s.isConfirmed) {
         futureNoIncomeCnt++;
       }
     }
 
-    final avg = pastWithIncomeCnt > 0 ? pastWithIncomeSum / pastWithIncomeCnt : 0.0;
+    final avg = knownIncCnt > 0 ? knownIncSum / knownIncCnt : 0.0;
     final forecast = total + futureNoIncomeCnt * avg;
 
     return ShiftPeriodStats(
       totalIncome: total,
+      earnedIncome: earned,
+      plannedIncome: planned,
       baseIncome: base,
       bonusIncome: bonus,
       overtimeIncome: otMoney,
@@ -226,6 +258,8 @@ class ShiftCalculator {
       totalHours: hours,
       overtimeHours: otHours,
       workShifts: work,
+      confirmedShifts: confirmed,
+      pendingShifts: pending,
       dayShifts: day,
       nightShifts: night,
       fullDayShifts: full,
@@ -233,8 +267,27 @@ class ShiftCalculator {
       completedIncome: completedInc,
       forecastIncome: forecast,
       averageShiftIncome: avg,
-      previousPeriodIncome: prevTotal,
+      previousPeriodIncome: prevEarned,
     );
+  }
+
+  /// Finds the oldest working shift up to today that hasn't been confirmed/closed yet.
+  static Shift? nextShiftToClose(Map<String, Shift> shifts, {DateTime? now}) {
+    final clock = now ?? DateTime.now();
+    final todayEnd = DateTime(clock.year, clock.month, clock.day, 23, 59, 59);
+    Shift? candidate;
+    DateTime? candidateDate;
+
+    for (final s in shifts.values) {
+      if (!s.type.isWorking || s.isConfirmed) continue;
+      final d = s.date;
+      if (d == null || d.isAfter(todayEnd)) continue;
+      if (candidateDate == null || d.isAfter(candidateDate)) {
+        candidateDate = d;
+        candidate = s;
+      }
+    }
+    return candidate;
   }
 
   /// Finds either the shift currently in progress or the closest upcoming shift.
@@ -247,7 +300,7 @@ class ShiftCalculator {
     DateTime? closestStart;
 
     for (final s in shifts.values) {
-      if (!s.type.isWorking) continue;
+      if (!s.type.isWorking || s.isConfirmed) continue;
       if (s.isInProgressAt(clock)) {
         final end = s.endDateTime;
         if (end != null) {
@@ -277,6 +330,7 @@ class ShiftCalculator {
       final key = DateTime(d.year, d.month, 1);
       final b = map.putIfAbsent(key, () => _MutableBucket());
       b.income += s.totalIncome;
+      if (s.isConfirmed) b.earned += s.totalIncome;
       b.otHours += s.overtimeHours;
       b.otMoney += s.overtime;
       b.count++;
@@ -287,6 +341,7 @@ class ShiftCalculator {
         MonthlyBucket(
           month: k,
           income: map[k]!.income,
+          earnedIncome: map[k]!.earned,
           overtimeHours: map[k]!.otHours,
           overtimeMoney: map[k]!.otMoney,
           shiftsCount: map[k]!.count,
@@ -323,13 +378,15 @@ class ShiftCalculator {
   static double incomeInRange(
     Map<String, Shift> shifts,
     DateTime start,
-    DateTime end,
-  ) {
+    DateTime end, {
+    bool confirmedOnly = false,
+  }) {
     final sDay = DateTime(start.year, start.month, start.day);
     final eDay = DateTime(end.year, end.month, end.day);
     double total = 0;
     for (final s in shifts.values) {
       if (!s.type.isWorking) continue;
+      if (confirmedOnly && !s.isConfirmed) continue;
       final d = s.date;
       if (d == null) continue;
       final day = DateTime(d.year, d.month, d.day);
@@ -401,7 +458,7 @@ class ShiftCalculator {
     return result;
   }
 
-  /// Cached month grid builder (42 or 35 cells aligned to [firstDayOfWeek]: 1=Mon, 7=Sun).
+  /// Cached month grid builder aligned to [firstDayOfWeek]: 1=Mon, 7=Sun.
   static List<DateTime?> buildMonthGrid(DateTime month, int firstDayOfWeek) {
     final first = DateTime(month.year, month.month, 1);
     final lastDay = DateTime(month.year, month.month + 1, 0).day;
@@ -418,7 +475,6 @@ class ShiftCalculator {
     return dates;
   }
 
-  /// Returns weekday header labels matching [firstDayOfWeek].
   static List<String> weekdayLabels(int firstDayOfWeek) {
     if (firstDayOfWeek == 7) {
       return const ['ВС', 'ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ'];
@@ -426,7 +482,6 @@ class ShiftCalculator {
     return const ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
   }
 
-  /// Calculates estimated goal completion days based on recent 30-day average daily income.
   static int? estimateDaysToGoal({
     required double remaining,
     required double recent30DayIncome,
@@ -442,6 +497,7 @@ class ShiftCalculator {
 
 class _MutableBucket {
   double income = 0;
+  double earned = 0;
   double otHours = 0;
   double otMoney = 0;
   int count = 0;

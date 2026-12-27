@@ -32,7 +32,7 @@ class LocalDatabaseService {
         : (customPath ?? p.join(await getDatabasesPath(), 'ritm_v1.db'));
     return openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE shifts (
@@ -45,7 +45,9 @@ class LocalDatabaseService {
             start_time TEXT NOT NULL,
             end_time TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
-            mood TEXT
+            mood TEXT,
+            is_confirmed INTEGER NOT NULL DEFAULT 0,
+            confirmed_at TEXT
           )
         ''');
         await db.execute('''
@@ -98,6 +100,20 @@ class LocalDatabaseService {
             source TEXT NOT NULL
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          try {
+            await db.execute(
+              'ALTER TABLE shifts ADD COLUMN is_confirmed INTEGER NOT NULL DEFAULT 0',
+            );
+          } catch (_) {}
+          try {
+            await db.execute(
+              'ALTER TABLE shifts ADD COLUMN confirmed_at TEXT',
+            );
+          } catch (_) {}
+        }
       },
     );
   }

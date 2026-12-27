@@ -5,6 +5,7 @@ import '../../../../domain/models/shift_template.dart';
 import '../../../core/app_controller.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
+import 'close_shift_sheet.dart';
 
 Future<void> showShiftEditorSheet(
   BuildContext context, {
@@ -152,6 +153,12 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
           endTime: _type.isWorking ? _endTime : '00:00',
           note: _noteCtrl.text.trim(),
           mood: _type.isWorking ? _mood : null,
+          isConfirmed: !_isMultiple &&
+              _type.isWorking &&
+              (widget.initialShift?.isConfirmed ?? false),
+          confirmedAt: !_isMultiple && _type.isWorking
+              ? widget.initialShift?.confirmedAt
+              : null,
         ),
     ];
 
@@ -441,7 +448,49 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
               ),
             ],
 
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
+            if (!_isMultiple && widget.initialShift != null && _type.isWorking) ...[
+              if (!widget.initialShift!.isConfirmed)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: c.goldContainer,
+                    foregroundColor: c.gold,
+                  ),
+                  onPressed: () {
+                    final s = widget.initialShift!;
+                    Navigator.of(context).pop();
+                    showCloseShiftSheet(
+                      context,
+                      controller: widget.controller,
+                      shift: s.copyWith(
+                        type: _type,
+                        income: AppFormatters.parseAmount(_incomeCtrl.text) ?? 0,
+                        bonus: AppFormatters.parseAmount(_bonusCtrl.text) ?? 0,
+                        overtime:
+                            AppFormatters.parseAmount(_overtimeCtrl.text) ?? 0,
+                        penalty:
+                            AppFormatters.parseAmount(_penaltyCtrl.text) ?? 0,
+                        startTime: _startTime,
+                        endTime: _endTime,
+                        note: _noteCtrl.text.trim(),
+                        mood: _mood,
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
+                  label: const Text('Закрыть смену и разделить'),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await widget.controller.reopenShift(widget.initialShift!);
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  icon: const Icon(Icons.undo_rounded, size: 18),
+                  label: const Text('Смена закрыта · открыть снова'),
+                ),
+              const SizedBox(height: 8),
+            ],
             FilledButton(
               onPressed: _save,
               child: Text(

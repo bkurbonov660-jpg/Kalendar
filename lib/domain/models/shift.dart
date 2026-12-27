@@ -99,6 +99,8 @@ class Shift {
     this.endTime = '20:00',
     this.note = '',
     this.mood,
+    this.isConfirmed = false,
+    this.confirmedAt,
   });
 
   final String dateKey;
@@ -111,6 +113,11 @@ class Shift {
   final String endTime;
   final String note;
   final ShiftMood? mood;
+
+  /// True only after the user explicitly taps «Закрыть смену».
+  /// Until then, [totalIncome] counts as planned/expected rather than earned.
+  final bool isConfirmed;
+  final DateTime? confirmedAt;
 
   double get totalIncome =>
       type == ShiftType.off ? 0.0 : (income + bonus + overtime - penalty);
@@ -175,6 +182,9 @@ class Shift {
     String? note,
     ShiftMood? mood,
     bool clearMood = false,
+    bool? isConfirmed,
+    DateTime? confirmedAt,
+    bool clearConfirmedAt = false,
   }) {
     return Shift(
       dateKey: dateKey ?? this.dateKey,
@@ -187,6 +197,8 @@ class Shift {
       endTime: endTime ?? this.endTime,
       note: note ?? this.note,
       mood: clearMood ? null : (mood ?? this.mood),
+      isConfirmed: isConfirmed ?? this.isConfirmed,
+      confirmedAt: clearConfirmedAt ? null : (confirmedAt ?? this.confirmedAt),
     );
   }
 
@@ -201,20 +213,27 @@ class Shift {
     'end_time': endTime,
     'note': note,
     'mood': mood?.id,
+    'is_confirmed': isConfirmed ? 1 : 0,
+    'confirmed_at': confirmedAt?.toIso8601String(),
   };
 
-  factory Shift.fromMap(Map<String, dynamic> map) => Shift(
-    dateKey: (map['date_key'] ?? map['dateKey'] ?? '').toString(),
-    type: ShiftType.fromId(map['type']?.toString()),
-    income: (map['income'] as num?)?.toDouble() ?? 0.0,
-    bonus: (map['bonus'] as num?)?.toDouble() ?? 0.0,
-    overtime: (map['overtime'] as num?)?.toDouble() ?? 0.0,
-    penalty: (map['penalty'] as num?)?.toDouble() ?? 0.0,
-    startTime: (map['start_time'] ?? map['startTime'] ?? '08:00').toString(),
-    endTime: (map['end_time'] ?? map['endTime'] ?? '20:00').toString(),
-    note: (map['note'] ?? '').toString(),
-    mood: ShiftMood.fromId(map['mood']?.toString()),
-  );
+  factory Shift.fromMap(Map<String, dynamic> map) {
+    final confirmedRaw = map['confirmed_at']?.toString() ?? '';
+    return Shift(
+      dateKey: (map['date_key'] ?? map['dateKey'] ?? '').toString(),
+      type: ShiftType.fromId(map['type']?.toString()),
+      income: (map['income'] as num?)?.toDouble() ?? 0.0,
+      bonus: (map['bonus'] as num?)?.toDouble() ?? 0.0,
+      overtime: (map['overtime'] as num?)?.toDouble() ?? 0.0,
+      penalty: (map['penalty'] as num?)?.toDouble() ?? 0.0,
+      startTime: (map['start_time'] ?? map['startTime'] ?? '08:00').toString(),
+      endTime: (map['end_time'] ?? map['endTime'] ?? '20:00').toString(),
+      note: (map['note'] ?? '').toString(),
+      mood: ShiftMood.fromId(map['mood']?.toString()),
+      isConfirmed: (map['is_confirmed'] ?? 0) == 1,
+      confirmedAt: confirmedRaw.isEmpty ? null : DateTime.tryParse(confirmedRaw),
+    );
+  }
 
   static String formatDateKey(DateTime date) {
     final y = date.year.toString().padLeft(4, '0');

@@ -44,6 +44,7 @@ class _AppShellState extends State<AppShell> {
       _onboardingPrompted = true;
       showOnboardingSheet(
         context,
+        controller: widget.controller,
         onComplete: () => widget.controller.setOnboardingDone(true),
         onQuickAutoFill: () =>
             showAutoFillSheet(context, controller: widget.controller),

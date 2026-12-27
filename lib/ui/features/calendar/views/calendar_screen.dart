@@ -6,6 +6,7 @@ import '../../../core/app_controller.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
 import 'auto_fill_sheet.dart';
+import 'close_shift_sheet.dart';
 import 'shift_editor_sheet.dart';
 
 /// Fast, cached shift calendar with Mon/Sun header sync, multi-select batch editing,
@@ -139,20 +140,28 @@ class _CalendarScreenState extends State<CalendarScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
                         _MiniChip(
-                          label: 'Смен',
-                          value: '${monthStats.workShifts}',
+                          label: 'Закрыто',
+                          value: '${monthStats.confirmedShifts}/${monthStats.workShifts}',
                         ),
                         _MiniChip(
                           label: 'Часов',
                           value: AppFormatters.hours(monthStats.totalHours),
                         ),
                         _MiniChip(
-                          label: 'Доход',
+                          label: monthStats.earnedIncome > 0
+                              ? 'Получено'
+                              : 'План',
                           value: AppFormatters.moneyCompact(
-                            ctrl.convertFromPrimary(monthStats.totalIncome),
+                            ctrl.convertFromPrimary(
+                              monthStats.earnedIncome > 0
+                                  ? monthStats.earnedIncome
+                                  : monthStats.plannedIncome,
+                            ),
                             cur,
                           ),
-                          color: c.primary,
+                          color: monthStats.earnedIncome > 0
+                              ? c.primary
+                              : c.teal,
                         ),
                       ],
                     ),
@@ -212,14 +221,14 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   final isSelected = _multiSelect
                       ? _selectedKeys.contains(key)
                       : key == selectedKey;
-                  final done = shift != null && shift.isCompletedAt(now);
+                  final isConfirmed = shift?.isConfirmed == true;
 
                   return _CalendarCell(
                     day: date.day,
                     shift: shift,
                     isToday: isToday,
                     isSelected: isSelected,
-                    isCompleted: done,
+                    isCompleted: isConfirmed,
                     compact: settings.compactCalendar,
                     showIncome: settings.showIncomeInCells,
                     convertPay: ctrl.shiftEstimatedPay,
@@ -304,6 +313,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 dateKeys: [selectedKey],
                 initialShift: selectedShift,
               ),
+              onClose: (selectedShift != null &&
+                      selectedShift.type.isWorking &&
+                      !selectedShift.isConfirmed)
+                  ? () => showCloseShiftSheet(
+                      context,
+                      controller: ctrl,
+                      shift: selectedShift,
+                    )
+                  : null,
               onDelete: selectedShift == null
                   ? null
                   : () => ctrl.deleteShift(selectedKey),
@@ -440,6 +458,7 @@ class _SelectedDayPanel extends StatelessWidget {
     required this.shift,
     required this.controller,
     required this.onEdit,
+    this.onClose,
     this.onDelete,
   });
 
@@ -447,6 +466,7 @@ class _SelectedDayPanel extends StatelessWidget {
   final Shift? shift;
   final AppController controller;
   final VoidCallback onEdit;
+  final VoidCallback? onClose;
   final VoidCallback? onDelete;
 
   @override
@@ -465,32 +485,38 @@ class _SelectedDayPanel extends StatelessWidget {
       child: Row(
         children: [
           Container(
-            width: 44,
-            height: 44,
+            width: 42,
+            height: 42,
             decoration: BoxDecoration(
               color: s == null
                   ? c.cardTint
-                  : switch (s.type) {
-                      ShiftType.day => c.tealContainer,
-                      ShiftType.night => c.primaryContainer,
-                      ShiftType.fullDay => c.goldContainer,
-                      ShiftType.off => c.cardTint,
-                    },
+                  : (s.isConfirmed
+                        ? c.primaryContainer
+                        : switch (s.type) {
+                            ShiftType.day => c.tealContainer,
+                            ShiftType.night => c.primaryContainer,
+                            ShiftType.fullDay => c.goldContainer,
+                            ShiftType.off => c.cardTint,
+                          }),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(
-              s?.type.icon ?? Icons.add_rounded,
+              s?.isConfirmed == true
+                  ? Icons.check_circle_rounded
+                  : (s?.type.icon ?? Icons.add_rounded),
               color: s == null
                   ? c.textSecondary
-                  : switch (s.type) {
-                      ShiftType.day => c.teal,
-                      ShiftType.night => c.primary,
-                      ShiftType.fullDay => c.gold,
-                      ShiftType.off => c.textSecondary,
-                    },
+                  : (s.isConfirmed
+                        ? c.primary
+                        : switch (s.type) {
+                            ShiftType.day => c.teal,
+                            ShiftType.night => c.primary,
+                            ShiftType.fullDay => c.gold,
+                            ShiftType.off => c.textSecondary,
+                          }),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -503,7 +529,7 @@ class _SelectedDayPanel extends StatelessWidget {
                 const SizedBox(height: 2),
                 if (s == null)
                   Text(
-                    'Нет записи — нажмите, чтобы добавить',
+                    'Нет записи',
                     style: Theme.of(context).textTheme.bodySmall,
                   )
                 else if (s.type == ShiftType.off)
@@ -515,38 +541,52 @@ class _SelectedDayPanel extends StatelessWidget {
                   )
                 else
                   Text(
-                    '${s.type.label} · ${s.startTime}–${s.endTime} (${AppFormatters.hours(s.durationHours)})'
+                    '${s.isConfirmed ? 'Закрыта' : 'Ожидается'} · ${s.startTime}–${s.endTime}'
                     '${s.totalIncome > 0 ? ' · ${AppFormatters.money(controller.shiftEstimatedPay(s), cur)}' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                if (s != null && s.note.isNotEmpty && s.type.isWorking)
-                  Text(
-                    s.note,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: c.textPrimary.withValues(alpha: 0.72),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: s.isConfirmed ? c.primary : c.textSecondary,
                     ),
                   ),
               ],
             ),
           ),
-          if (onDelete != null)
+          if (onClose != null) ...[
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: c.goldBar,
+                foregroundColor: c.onGold,
+                minimumSize: const Size(0, 38),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: onClose,
+              child: const Text('Закрыть'),
+            ),
+            const SizedBox(width: 4),
             IconButton(
-              tooltip: 'Удалить',
-              onPressed: onDelete,
-              icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.danger),
+              tooltip: 'Изменить',
+              onPressed: onEdit,
+              icon: Icon(Icons.edit_outlined, size: 19, color: c.textSecondary),
             ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 40),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+          ] else ...[
+            if (onDelete != null)
+              IconButton(
+                tooltip: 'Удалить',
+                onPressed: onDelete,
+                icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.danger),
+              ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 38),
+                padding: const EdgeInsets.symmetric(horizontal: 13),
+              ),
+              onPressed: onEdit,
+              child: Text(s == null ? 'Добавить' : 'Правка'),
             ),
-            onPressed: onEdit,
-            child: Text(s == null ? 'Добавить' : 'Изменить'),
-          ),
+          ],
         ],
       ),
     );
