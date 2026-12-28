@@ -27,7 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "com.ritm.app"
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 23)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -47,8 +47,14 @@ android {
 
     buildTypes {
         release {
+            // Enable R8 code shrinking, obfuscation, and resource stripping.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             // Uses permanent release keystore when android/key.properties is provided (CI / release builds).
-            // Falls back to debug signing only for local dev testing without a keystore.
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

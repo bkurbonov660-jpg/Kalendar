@@ -9,19 +9,34 @@ import '../../domain/models/expense_item.dart';
 import '../../domain/models/financial_goal.dart';
 import '../../domain/models/shift.dart';
 import '../../domain/models/shift_template.dart';
+import 'encryption_service.dart';
 
-/// Fast, local-only SQLite database storing shifts, goals, expenses, templates,
-/// settings, and cached exchange rates.
+/// Encrypted local-only SQLite database storing shifts, goals, expenses,
+/// templates, and settings inside `encrypted_store` with AES-256-GCM payloads
+/// and HMAC-SHA256 opaque keys (zero plaintext personal data in the .db file).
 class LocalDatabaseService {
-  LocalDatabaseService({this.inMemory = false, this.customPath});
+  LocalDatabaseService({
+    this.inMemory = false,
+    this.customPath,
+    EncryptionService? encryptionService,
+  }) : encryption = encryptionService ?? EncryptionService();
+
+  static const _bucketShifts = 's';
+  static const _bucketGoals = 'g';
+  static const _bucketExpenses = 'e';
+  static const _bucketTemplates = 't';
+  static const _bucketSettings = 'k';
+  static const _settingsDocId = 'app_settings_v1';
 
   final bool inMemory;
   final String? customPath;
+  final EncryptionService encryption;
 
   Database? _db;
 
   Future<Database> get database async {
     if (_db != null) return _db!;
+    await encryption.initialize();
     _db = await _open();
     return _db!;
   }
@@ -32,89 +47,182 @@ class LocalDatabaseService {
         : (customPath ?? p.join(await getDatabasesPath(), 'ritm_v1.db'));
     return openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onCreate: (db, _) async {
-        await db.execute('''
-          CREATE TABLE shifts (
-            date_key TEXT PRIMARY KEY,
-            type TEXT NOT NULL,
-            income REAL NOT NULL DEFAULT 0,
-            bonus REAL NOT NULL DEFAULT 0,
-            overtime REAL NOT NULL DEFAULT 0,
-            penalty REAL NOT NULL DEFAULT 0,
-            start_time TEXT NOT NULL,
-            end_time TEXT NOT NULL,
-            note TEXT NOT NULL DEFAULT '',
-            mood TEXT,
-            is_confirmed INTEGER NOT NULL DEFAULT 0,
-            confirmed_at TEXT
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE goals (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            target_amount REAL NOT NULL,
-            saved_amount REAL NOT NULL DEFAULT 0,
-            currency TEXT NOT NULL,
-            deadline TEXT NOT NULL,
-            is_primary INTEGER NOT NULL DEFAULT 0,
-            is_emergency_fund INTEGER NOT NULL DEFAULT 0,
-            share_percent INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE expenses (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            amount REAL NOT NULL,
-            currency TEXT NOT NULL,
-            category TEXT NOT NULL,
-            is_recurring INTEGER NOT NULL DEFAULT 1,
-            date TEXT NOT NULL,
-            is_paid INTEGER NOT NULL DEFAULT 0
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE templates (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            type TEXT NOT NULL,
-            start_time TEXT NOT NULL,
-            end_time TEXT NOT NULL,
-            default_income REAL NOT NULL DEFAULT 0
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE exchange_rates (
-            code TEXT PRIMARY KEY,
-            rub_per_unit REAL NOT NULL,
-            updated_at TEXT NOT NULL,
-            source TEXT NOT NULL
-          )
-        ''');
+        await _createEncryptedSchema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion < 2) {
-          try {
-            await db.execute(
-              'ALTER TABLE shifts ADD COLUMN is_confirmed INTEGER NOT NULL DEFAULT 0',
-            );
-          } catch (_) {}
-          try {
-            await db.execute(
-              'ALTER TABLE shifts ADD COLUMN confirmed_at TEXT',
-            );
-          } catch (_) {}
+        await _createEncryptedSchema(db);
+        if (oldVersion < 3) {
+          await _migrateLegacyPlaintextTables(db);
         }
       },
+      onOpen: (db) async {
+        await _createEncryptedSchema(db);
+        await _migrateLegacyPlaintextTables(db);
+      },
+    );
+  }
+
+  Future<void> _createEncryptedSchema(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS encrypted_store (
+        bucket TEXT NOT NULL,
+        id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (bucket, id)
+      )
+    ''');
+    // Public CBR exchange rates contain zero personal data.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS exchange_rates (
+        code TEXT PRIMARY KEY,
+        rub_per_unit REAL NOT NULL,
+        updated_at TEXT NOT NULL,
+        source TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Automatically encrypts any legacy v1/v2 plaintext rows into `encrypted_store`
+  /// and wipes the old plaintext tables so zero readable user data remains on disk.
+  Future<void> _migrateLegacyPlaintextTables(Database db) async {
+    final tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table'",
+    );
+    final existing = tables.map((r) => r['name'].toString()).toSet();
+    var migratedAny = false;
+
+    if (existing.contains('shifts')) {
+      final rows = await db.query('shifts');
+      if (rows.isNotEmpty) {
+        for (final row in rows) {
+          final s = Shift.fromMap(row);
+          if (s.dateKey.isNotEmpty) {
+            await _putEncrypted(db, _bucketShifts, s.dateKey, s.toMap());
+            migratedAny = true;
+          }
+        }
+        await db.delete('shifts');
+      }
+      await db.execute('DROP TABLE IF EXISTS shifts');
+      migratedAny = true;
+    }
+
+    if (existing.contains('goals')) {
+      final rows = await db.query('goals');
+      if (rows.isNotEmpty) {
+        for (final row in rows) {
+          final g = FinancialGoal.fromMap(row);
+          await _putEncrypted(db, _bucketGoals, g.id, g.toMap());
+          migratedAny = true;
+        }
+        await db.delete('goals');
+      }
+      await db.execute('DROP TABLE IF EXISTS goals');
+      migratedAny = true;
+    }
+
+    if (existing.contains('expenses')) {
+      final rows = await db.query('expenses');
+      if (rows.isNotEmpty) {
+        for (final row in rows) {
+          final e = ExpenseItem.fromMap(row);
+          await _putEncrypted(db, _bucketExpenses, e.id, e.toMap());
+          migratedAny = true;
+        }
+        await db.delete('expenses');
+      }
+      await db.execute('DROP TABLE IF EXISTS expenses');
+      migratedAny = true;
+    }
+
+    if (existing.contains('templates')) {
+      final rows = await db.query('templates');
+      if (rows.isNotEmpty) {
+        for (final row in rows) {
+          final t = ShiftTemplate.fromMap(row);
+          await _putEncrypted(db, _bucketTemplates, t.id, t.toMap());
+          migratedAny = true;
+        }
+        await db.delete('templates');
+      }
+      await db.execute('DROP TABLE IF EXISTS templates');
+      migratedAny = true;
+    }
+
+    if (existing.contains('settings')) {
+      final rows = await db.query('settings');
+      if (rows.isNotEmpty) {
+        final kv = <String, String>{};
+        for (final row in rows) {
+          kv[row['key'].toString()] = row['value'].toString();
+        }
+        await _putEncrypted(db, _bucketSettings, _settingsDocId, kv);
+        await db.delete('settings');
+        migratedAny = true;
+      }
+      await db.execute('DROP TABLE IF EXISTS settings');
+      migratedAny = true;
+    }
+
+    if (migratedAny && !inMemory) {
+      // Rewrite database pages so deleted plaintext remnants are purged.
+      try {
+        await db.execute('VACUUM');
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _putEncrypted(
+    DatabaseExecutor executor,
+    String bucket,
+    String logicalId,
+    Map<String, dynamic> map,
+  ) async {
+    final key = await encryption.opaqueKey(bucket, logicalId);
+    final payload = await encryption.encryptJson(map);
+    await executor.insert(
+      'encrypted_store',
+      {'bucket': bucket, 'id': key, 'payload': payload},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> _loadBucket(
+    DatabaseExecutor executor,
+    String bucket,
+  ) async {
+    final rows = await executor.query(
+      'encrypted_store',
+      columns: ['payload'],
+      where: 'bucket = ?',
+      whereArgs: [bucket],
+    );
+    final out = <Map<String, dynamic>>[];
+    for (final row in rows) {
+      try {
+        final decrypted = await encryption.decryptJson(
+          row['payload'].toString(),
+        );
+        out.add(decrypted);
+      } catch (_) {
+        // Ignore tampered/corrupt rows instead of crashing startup.
+      }
+    }
+    return out;
+  }
+
+  Future<void> _deleteEncrypted(
+    DatabaseExecutor executor,
+    String bucket,
+    String logicalId,
+  ) async {
+    final key = await encryption.opaqueKey(bucket, logicalId);
+    await executor.delete(
+      'encrypted_store',
+      where: 'bucket = ? AND id = ?',
+      whereArgs: [bucket, key],
     );
   }
 
@@ -122,32 +230,35 @@ class LocalDatabaseService {
 
   Future<Map<String, Shift>> loadShifts() async {
     final db = await database;
-    final rows = await db.query('shifts');
-    final map = <String, Shift>{};
-    for (final row in rows) {
-      final s = Shift.fromMap(row);
-      if (s.dateKey.isNotEmpty) map[s.dateKey] = s;
+    final maps = await _loadBucket(db, _bucketShifts);
+    final out = <String, Shift>{};
+    for (final m in maps) {
+      final s = Shift.fromMap(m);
+      if (s.dateKey.isNotEmpty) out[s.dateKey] = s;
     }
-    return map;
+    return out;
   }
 
   Future<void> upsertShift(Shift shift) async {
     final db = await database;
-    await db.insert(
-      'shifts',
-      shift.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _putEncrypted(db, _bucketShifts, shift.dateKey, shift.toMap());
   }
 
   Future<void> upsertShiftsBatch(List<Shift> shifts) async {
     if (shifts.isEmpty) return;
     final db = await database;
-    final batch = db.batch();
+    final items = <(String, String)>[];
     for (final s in shifts) {
+      items.add((
+        await encryption.opaqueKey(_bucketShifts, s.dateKey),
+        await encryption.encryptJson(s.toMap()),
+      ));
+    }
+    final batch = db.batch();
+    for (final item in items) {
       batch.insert(
-        'shifts',
-        s.toMap(),
+        'encrypted_store',
+        {'bucket': _bucketShifts, 'id': item.$1, 'payload': item.$2},
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
@@ -156,15 +267,22 @@ class LocalDatabaseService {
 
   Future<void> deleteShift(String dateKey) async {
     final db = await database;
-    await db.delete('shifts', where: 'date_key = ?', whereArgs: [dateKey]);
+    await _deleteEncrypted(db, _bucketShifts, dateKey);
   }
 
   Future<void> deleteShiftsBatch(List<String> dateKeys) async {
     if (dateKeys.isEmpty) return;
     final db = await database;
+    final keys = [
+      for (final k in dateKeys) await encryption.opaqueKey(_bucketShifts, k),
+    ];
     final batch = db.batch();
-    for (final k in dateKeys) {
-      batch.delete('shifts', where: 'date_key = ?', whereArgs: [k]);
+    for (final key in keys) {
+      batch.delete(
+        'encrypted_store',
+        where: 'bucket = ? AND id = ?',
+        whereArgs: [_bucketShifts, key],
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -173,95 +291,95 @@ class LocalDatabaseService {
 
   Future<List<FinancialGoal>> loadGoals() async {
     final db = await database;
-    final rows = await db.query('goals', orderBy: 'created_at ASC');
-    return rows.map(FinancialGoal.fromMap).toList();
+    final maps = await _loadBucket(db, _bucketGoals);
+    final list = maps.map(FinancialGoal.fromMap).toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return list;
   }
 
   Future<void> upsertGoal(FinancialGoal goal) async {
     final db = await database;
-    await db.insert(
-      'goals',
-      goal.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _putEncrypted(db, _bucketGoals, goal.id, goal.toMap());
   }
 
   Future<void> deleteGoal(String id) async {
     final db = await database;
-    await db.delete('goals', where: 'id = ?', whereArgs: [id]);
+    await _deleteEncrypted(db, _bucketGoals, id);
   }
 
   // ---- Expenses ----
 
   Future<List<ExpenseItem>> loadExpenses() async {
     final db = await database;
-    final rows = await db.query('expenses', orderBy: 'date DESC');
-    return rows.map(ExpenseItem.fromMap).toList();
+    final maps = await _loadBucket(db, _bucketExpenses);
+    final list = maps.map(ExpenseItem.fromMap).toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
   }
 
   Future<void> upsertExpense(ExpenseItem expense) async {
     final db = await database;
-    await db.insert(
-      'expenses',
-      expense.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _putEncrypted(db, _bucketExpenses, expense.id, expense.toMap());
   }
 
   Future<void> deleteExpense(String id) async {
     final db = await database;
-    await db.delete('expenses', where: 'id = ?', whereArgs: [id]);
+    await _deleteEncrypted(db, _bucketExpenses, id);
   }
 
   // ---- Templates ----
 
   Future<List<ShiftTemplate>> loadTemplates() async {
     final db = await database;
-    final rows = await db.query('templates');
-    if (rows.isEmpty) return ShiftTemplate.defaults();
-    return rows.map(ShiftTemplate.fromMap).toList();
+    final maps = await _loadBucket(db, _bucketTemplates);
+    if (maps.isEmpty) return ShiftTemplate.defaults();
+    return maps.map(ShiftTemplate.fromMap).toList();
   }
 
   Future<void> upsertTemplate(ShiftTemplate tpl) async {
     final db = await database;
-    await db.insert(
-      'templates',
-      tpl.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _putEncrypted(db, _bucketTemplates, tpl.id, tpl.toMap());
   }
 
   Future<void> deleteTemplate(String id) async {
     final db = await database;
-    await db.delete('templates', where: 'id = ?', whereArgs: [id]);
+    await _deleteEncrypted(db, _bucketTemplates, id);
   }
 
   // ---- Settings ----
 
   Future<AppSettings> loadSettings() async {
     final db = await database;
-    final rows = await db.query('settings');
-    final map = <String, String>{};
-    for (final row in rows) {
-      map[row['key'].toString()] = row['value'].toString();
+    final key = await encryption.opaqueKey(_bucketSettings, _settingsDocId);
+    final rows = await db.query(
+      'encrypted_store',
+      columns: ['payload'],
+      where: 'bucket = ? AND id = ?',
+      whereArgs: [_bucketSettings, key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return const AppSettings();
+    try {
+      final map = await encryption.decryptJson(rows.first['payload'].toString());
+      return AppSettings.fromKeyValueMap(
+        map.map((k, v) => MapEntry(k, v.toString())),
+      );
+    } catch (_) {
+      return const AppSettings();
     }
-    return AppSettings.fromKeyValueMap(map);
   }
 
   Future<void> saveSettings(AppSettings settings) async {
     final db = await database;
-    final batch = db.batch();
-    settings.toKeyValueMap().forEach((k, v) {
-      batch.insert(
-        'settings',
-        {'key': k, 'value': v},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    });
-    await batch.commit(noResult: true);
+    await _putEncrypted(
+      db,
+      _bucketSettings,
+      _settingsDocId,
+      settings.toKeyValueMap(),
+    );
   }
 
-  // ---- Exchange rates ----
+  // ---- Exchange rates (public CBR data) ----
 
   Future<ExchangeRateSnapshot> loadExchangeRates() async {
     final db = await database;
@@ -309,9 +427,9 @@ class LocalDatabaseService {
     await batch.commit(noResult: true);
   }
 
-  // ---- Backup JSON Export / Import ----
+  // ---- Backup Export / Import (supports AES-256-GCM password encryption) ----
 
-  Future<String> exportBackupJson() async {
+  Future<String> exportBackupJson({String? password}) async {
     final shifts = await loadShifts();
     final goals = await loadGoals();
     final expenses = await loadExpenses();
@@ -327,13 +445,25 @@ class LocalDatabaseService {
       'expenses': expenses.map((e) => e.toMap()).toList(),
       'templates': templates.map((t) => t.toMap()).toList(),
     };
-    return const JsonEncoder.withIndent('  ').convert(payload);
+    final plain = const JsonEncoder.withIndent('  ').convert(payload);
+    if (password != null && password.trim().isNotEmpty) {
+      return encryption.encryptBackup(plain, password);
+    }
+    return plain;
   }
 
+  bool isEncryptedBackup(String rawPayload) =>
+      encryption.isEncryptedBackup(rawPayload);
+
   Future<({int shifts, int goals, int expenses})> importBackupJson(
-    String rawJson,
-  ) async {
-    final decoded = jsonDecode(rawJson);
+    String rawPayload, {
+    String? password,
+  }) async {
+    final plainJson = await encryption.decryptBackup(
+      rawPayload,
+      password: password,
+    );
+    final decoded = jsonDecode(plainJson);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Неверный формат резервной копии JSON.');
     }
@@ -343,82 +473,109 @@ class LocalDatabaseService {
     var gCount = 0;
     var eCount = 0;
 
+    // Pre-encrypt everything before replacing DB inside a single transaction.
+    final shiftEntries = <(String, String)>[];
+    if (decoded['shifts'] is List) {
+      for (final item in decoded['shifts'] as List) {
+        if (item is Map) {
+          final shift = Shift.fromMap(Map<String, dynamic>.from(item));
+          if (shift.dateKey.isNotEmpty) {
+            shiftEntries.add((
+              await encryption.opaqueKey(_bucketShifts, shift.dateKey),
+              await encryption.encryptJson(shift.toMap()),
+            ));
+            sCount++;
+          }
+        }
+      }
+    }
+
+    final goalEntries = <(String, String)>[];
+    if (decoded['goals'] is List) {
+      for (final item in decoded['goals'] as List) {
+        if (item is Map) {
+          final goal = FinancialGoal.fromMap(Map<String, dynamic>.from(item));
+          goalEntries.add((
+            await encryption.opaqueKey(_bucketGoals, goal.id),
+            await encryption.encryptJson(goal.toMap()),
+          ));
+          gCount++;
+        }
+      }
+    }
+
+    final expenseEntries = <(String, String)>[];
+    if (decoded['expenses'] is List) {
+      for (final item in decoded['expenses'] as List) {
+        if (item is Map) {
+          final exp = ExpenseItem.fromMap(Map<String, dynamic>.from(item));
+          expenseEntries.add((
+            await encryption.opaqueKey(_bucketExpenses, exp.id),
+            await encryption.encryptJson(exp.toMap()),
+          ));
+          eCount++;
+        }
+      }
+    }
+
+    final tplEntries = <(String, String)>[];
+    if (decoded['templates'] is List) {
+      for (final item in decoded['templates'] as List) {
+        if (item is Map) {
+          final tpl = ShiftTemplate.fromMap(Map<String, dynamic>.from(item));
+          tplEntries.add((
+            await encryption.opaqueKey(_bucketTemplates, tpl.id),
+            await encryption.encryptJson(tpl.toMap()),
+          ));
+        }
+      }
+    }
+
+    String? settingsId;
+    String? settingsPayload;
+    if (decoded['settings'] is Map) {
+      final rawSettings = Map<String, dynamic>.from(decoded['settings'] as Map);
+      final normalized = rawSettings.map((k, v) => MapEntry(k, v.toString()));
+      settingsId = await encryption.opaqueKey(_bucketSettings, _settingsDocId);
+      settingsPayload = await encryption.encryptJson(normalized);
+    }
+
     await db.transaction((txn) async {
-      final shiftsRaw = decoded['shifts'];
-      if (shiftsRaw is List) {
-        await txn.delete('shifts');
-        for (final item in shiftsRaw) {
-          if (item is Map) {
-            final shift = Shift.fromMap(Map<String, dynamic>.from(item));
-            if (shift.dateKey.isNotEmpty) {
-              await txn.insert(
-                'shifts',
-                shift.toMap(),
-                conflictAlgorithm: ConflictAlgorithm.replace,
-              );
-              sCount++;
-            }
-          }
-        }
+      await txn.delete('encrypted_store');
+      for (final e in shiftEntries) {
+        await txn.insert(
+          'encrypted_store',
+          {'bucket': _bucketShifts, 'id': e.$1, 'payload': e.$2},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
-
-      final goalsRaw = decoded['goals'];
-      if (goalsRaw is List) {
-        await txn.delete('goals');
-        for (final item in goalsRaw) {
-          if (item is Map) {
-            final goal = FinancialGoal.fromMap(Map<String, dynamic>.from(item));
-            await txn.insert(
-              'goals',
-              goal.toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-            gCount++;
-          }
-        }
+      for (final e in goalEntries) {
+        await txn.insert(
+          'encrypted_store',
+          {'bucket': _bucketGoals, 'id': e.$1, 'payload': e.$2},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
-
-      final expensesRaw = decoded['expenses'];
-      if (expensesRaw is List) {
-        await txn.delete('expenses');
-        for (final item in expensesRaw) {
-          if (item is Map) {
-            final exp = ExpenseItem.fromMap(Map<String, dynamic>.from(item));
-            await txn.insert(
-              'expenses',
-              exp.toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-            eCount++;
-          }
-        }
+      for (final e in expenseEntries) {
+        await txn.insert(
+          'encrypted_store',
+          {'bucket': _bucketExpenses, 'id': e.$1, 'payload': e.$2},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
-
-      final tplRaw = decoded['templates'];
-      if (tplRaw is List) {
-        await txn.delete('templates');
-        for (final item in tplRaw) {
-          if (item is Map) {
-            final tpl = ShiftTemplate.fromMap(Map<String, dynamic>.from(item));
-            await txn.insert(
-              'templates',
-              tpl.toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
+      for (final e in tplEntries) {
+        await txn.insert(
+          'encrypted_store',
+          {'bucket': _bucketTemplates, 'id': e.$1, 'payload': e.$2},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
-
-      final settingsRaw = decoded['settings'];
-      if (settingsRaw is Map) {
-        await txn.delete('settings');
-        settingsRaw.forEach((k, v) {
-          txn.insert(
-            'settings',
-            {'key': k.toString(), 'value': v.toString()},
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        });
+      if (settingsId != null && settingsPayload != null) {
+        await txn.insert(
+          'encrypted_store',
+          {'bucket': _bucketSettings, 'id': settingsId, 'payload': settingsPayload},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
     });
 
@@ -427,13 +584,12 @@ class LocalDatabaseService {
 
   Future<void> clearAllData() async {
     final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('shifts');
-      await txn.delete('goals');
-      await txn.delete('expenses');
-      await txn.delete('templates');
-      await txn.delete('settings');
-    });
+    await db.delete('encrypted_store');
+    if (!inMemory) {
+      try {
+        await db.execute('VACUUM');
+      } catch (_) {}
+    }
   }
 
   Future<void> close() async {

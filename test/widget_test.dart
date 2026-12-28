@@ -3,6 +3,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ritm/data/repositories/ritm_repository.dart';
 import 'package:ritm/data/services/currency_api_service.dart';
+import 'package:ritm/data/services/encryption_service.dart';
 import 'package:ritm/data/services/local_database_service.dart';
 import 'package:ritm/data/services/notification_service.dart';
 import 'package:ritm/domain/models/app_currency.dart';
@@ -18,7 +19,12 @@ class _InMemoryRepository extends RitmRepository {
   _InMemoryRepository({bool onboardingDone = true})
     : _settings = AppSettings(onboardingDone: onboardingDone),
       super(
-        databaseService: LocalDatabaseService(inMemory: true),
+        databaseService: LocalDatabaseService(
+          inMemory: true,
+          encryptionService: EncryptionService(
+            inMemoryKeyBytes: EncryptionService.generateTestKey(),
+          ),
+        ),
         currencyApiService: CurrencyApiService(),
         notificationService: NotificationService(),
       );

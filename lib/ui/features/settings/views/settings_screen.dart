@@ -20,50 +20,170 @@ class SettingsScreen extends StatelessWidget {
   final AppController controller;
 
   Future<void> _exportBackup(BuildContext context) async {
-    final json = await controller.exportBackupJson();
+    final passCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    String? err;
+
+    final password = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Зашифрованная копия'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Придумайте пароль (минимум 4 символа). Файл будет зашифрован по стандарту AES-256-GCM — без пароля его никто не откроет.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Пароль'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: confirmCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Повторите пароль'),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  err!,
+                  style: TextStyle(color: ctx.ritm.danger, fontSize: 12.5),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final p1 = passCtrl.text.trim();
+                final p2 = confirmCtrl.text.trim();
+                if (p1.length < 4) {
+                  setState(() => err = 'Минимум 4 символа.');
+                  return;
+                }
+                if (p1 != p2) {
+                  setState(() => err = 'Пароли не совпадают.');
+                  return;
+                }
+                Navigator.of(ctx).pop(p1);
+              },
+              child: const Text('Зашифровать и сохранить'),
+            ),
+          ],
+        ),
+      ),
+    );
+    passCtrl.dispose();
+    confirmCtrl.dispose();
+    if (password == null) return;
+
+    final encrypted = await controller.exportBackupJson(password: password);
     await SharePlus.instance.share(
-      ShareParams(text: json, subject: 'Резервная копия Ritm (JSON)'),
+      ShareParams(
+        text: encrypted,
+        subject: 'Зашифрованная копия Ritm (AES-256)',
+      ),
     );
   }
 
   void _importBackupDialog(BuildContext context) {
     final textCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    var needsPassword = false;
+    String? err;
+
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Импорт резервной копии'),
-        content: TextField(
-          controller: textCtrl,
-          maxLines: 6,
-          decoration: const InputDecoration(
-            hintText: 'Вставьте JSON, экспортированный из Ritm...',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final raw = textCtrl.text.trim();
-              if (raw.isEmpty) return;
-              try {
-                await controller.importBackupJson(raw);
-                if (ctx.mounted) Navigator.of(ctx).pop();
-              } catch (_) {
-                if (ctx.mounted) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text('Не удалось прочитать JSON. Проверьте формат.'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Импорт резервной копии'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: textCtrl,
+                  maxLines: 5,
+                  decoration: const InputDecoration(
+                    hintText: 'Вставьте зашифрованную копию Ritm...',
+                  ),
+                  onChanged: (val) {
+                    final enc = controller.isEncryptedBackup(val.trim());
+                    if (enc != needsPassword) {
+                      setState(() {
+                        needsPassword = enc;
+                        err = null;
+                      });
+                    }
+                  },
+                ),
+                if (needsPassword) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: passCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Пароль от резервной копии',
                     ),
-                  );
-                }
-              }
-            },
-            child: const Text('Восстановить'),
+                  ),
+                ],
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    err!,
+                    style: TextStyle(color: ctx.ritm.danger, fontSize: 12.5),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final raw = textCtrl.text.trim();
+                if (raw.isEmpty) return;
+                if (controller.isEncryptedBackup(raw) &&
+                    passCtrl.text.trim().isEmpty) {
+                  setState(() {
+                    needsPassword = true;
+                    err = 'Введите пароль для расшифровки.';
+                  });
+                  return;
+                }
+                try {
+                  await controller.importBackupJson(
+                    raw,
+                    password: passCtrl.text.trim().isEmpty
+                        ? null
+                        : passCtrl.text.trim(),
+                  );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                } catch (e) {
+                  setState(() {
+                    err = e is FormatException
+                        ? e.message
+                        : 'Не удалось прочитать копию.';
+                  });
+                }
+              },
+              child: const Text('Восстановить'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -515,9 +635,9 @@ class SettingsScreen extends StatelessWidget {
           _SettingsCard(
             children: [
               ListTile(
-                leading: _BadgeIcon(Icons.upload_file_rounded, c.primary, c.primaryContainer),
-                title: const Text('Экспорт в JSON'),
-                subtitle: const Text('Сохранить все смены, цели и траты'),
+                leading: _BadgeIcon(Icons.enhanced_encryption_outlined, c.primary, c.primaryContainer),
+                title: const Text('Экспорт в JSON (AES-256)'),
+                subtitle: const Text('Защищено вашим паролем'),
                 onTap: () => _exportBackup(context),
               ),
               _Div(c),

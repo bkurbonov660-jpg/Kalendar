@@ -521,10 +521,17 @@ class AppController extends ChangeNotifier {
 
   // ---- Backup & Reset ----
 
-  Future<String> exportBackupJson() => repository.exportBackupJson();
+  Future<String> exportBackupJson({String? password}) =>
+      repository.exportBackupJson(password: password);
 
-  Future<void> importBackupJson(String rawJson) async {
-    final counts = await repository.importBackupJson(rawJson);
+  bool isEncryptedBackup(String rawPayload) =>
+      repository.isEncryptedBackup(rawPayload);
+
+  Future<void> importBackupJson(String rawJson, {String? password}) async {
+    final counts = await repository.importBackupJson(
+      rawJson,
+      password: password,
+    );
     await initialize();
     _pendingStatus =
         'Восстановлено: ${counts.shifts} смен, ${counts.goals} целей, ${counts.expenses} трат';

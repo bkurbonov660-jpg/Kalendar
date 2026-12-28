@@ -59,10 +59,14 @@ class RitmRepository {
     return fresh;
   }
 
-  Future<String> exportBackupJson() => databaseService.exportBackupJson();
+  Future<String> exportBackupJson({String? password}) =>
+      databaseService.exportBackupJson(password: password);
+  bool isEncryptedBackup(String rawPayload) =>
+      databaseService.isEncryptedBackup(rawPayload);
   Future<({int shifts, int goals, int expenses})> importBackupJson(
-    String rawJson,
-  ) => databaseService.importBackupJson(rawJson);
+    String rawJson, {
+    String? password,
+  }) => databaseService.importBackupJson(rawJson, password: password);
 
   Future<void> clearAllData() async {
     await notificationService.cancelDailyReminder();
