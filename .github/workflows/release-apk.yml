@@ -74,7 +74,12 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
           sha256sum "${APK_NAME}" > SHA256SUMS.txt
           echo "=== Verifying APK signing certificate ==="
-          keytool -printcert -jarfile "${APK_NAME}" | grep -E "Owner:|SHA1:|SHA256:"
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android build-tools."
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs "${APK_NAME}"
           echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${SAFE_VER}" >> "$GITHUB_ENV"
 
