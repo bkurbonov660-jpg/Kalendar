@@ -27,6 +27,10 @@ class ShiftPeriodStats {
     required this.forecastIncome,
     required this.averageShiftIncome,
     required this.previousPeriodIncome,
+    this.confirmedBaseIncome = 0,
+    this.confirmedBonusIncome = 0,
+    this.confirmedOvertimeIncome = 0,
+    this.confirmedPenaltyAmount = 0,
   });
 
   /// Total scheduled + earned income for the period.
@@ -42,6 +46,10 @@ class ShiftPeriodStats {
   final double bonusIncome;
   final double overtimeIncome;
   final double penaltyAmount;
+  final double confirmedBaseIncome;
+  final double confirmedBonusIncome;
+  final double confirmedOvertimeIncome;
+  final double confirmedPenaltyAmount;
   final double totalHours;
   final double overtimeHours;
   final int workShifts;
@@ -165,6 +173,10 @@ class ShiftCalculator {
     double bonus = 0;
     double otMoney = 0;
     double penalty = 0;
+    double cBase = 0;
+    double cBonus = 0;
+    double cOtMoney = 0;
+    double cPenalty = 0;
     double hours = 0;
     double otHours = 0;
     int work = 0;
@@ -220,6 +232,10 @@ class ShiftCalculator {
       if (s.isConfirmed) {
         confirmed++;
         earned += inc;
+        cBase += s.income;
+        cBonus += s.bonus;
+        cOtMoney += s.overtime;
+        cPenalty += s.penalty;
       } else {
         pending++;
         planned += inc;
@@ -236,10 +252,12 @@ class ShiftCalculator {
       if (done) {
         completedInc += inc;
       }
+      final hasExplicitMoney =
+          s.income != 0 || s.bonus != 0 || s.overtime != 0 || s.penalty != 0;
       if (inc > 0) {
         knownIncSum += inc;
         knownIncCnt++;
-      } else if (!s.isConfirmed) {
+      } else if (!s.isConfirmed && !hasExplicitMoney) {
         futureNoIncomeCnt++;
       }
     }
@@ -255,6 +273,10 @@ class ShiftCalculator {
       bonusIncome: bonus,
       overtimeIncome: otMoney,
       penaltyAmount: penalty,
+      confirmedBaseIncome: cBase,
+      confirmedBonusIncome: cBonus,
+      confirmedOvertimeIncome: cOtMoney,
+      confirmedPenaltyAmount: cPenalty,
       totalHours: hours,
       overtimeHours: otHours,
       workShifts: work,
@@ -271,7 +293,8 @@ class ShiftCalculator {
     );
   }
 
-  /// Finds the oldest working shift up to today that hasn't been confirmed/closed yet.
+  /// Finds the oldest working shift up to now (already started or past)
+  /// that hasn't been confirmed/closed yet.
   static Shift? nextShiftToClose(Map<String, Shift> shifts, {DateTime? now}) {
     final clock = now ?? DateTime.now();
     final todayEnd = DateTime(clock.year, clock.month, clock.day, 23, 59, 59);
@@ -282,7 +305,10 @@ class ShiftCalculator {
       if (!s.type.isWorking || s.isConfirmed) continue;
       final d = s.date;
       if (d == null || d.isAfter(todayEnd)) continue;
-      if (candidateDate == null || d.isAfter(candidateDate)) {
+      // Don't prompt to close a shift scheduled for later today before it even starts.
+      final start = s.startDateTime;
+      if (start != null && start.isAfter(clock)) continue;
+      if (candidateDate == null || d.isBefore(candidateDate)) {
         candidateDate = d;
         candidate = s;
       }
@@ -487,11 +513,15 @@ class ShiftCalculator {
     required double recent30DayIncome,
     required int sharePercent,
   }) {
+    if (!remaining.isFinite || !recent30DayIncome.isFinite) return null;
     if (remaining <= 0) return 0;
-    if (recent30DayIncome <= 0 || sharePercent <= 0) return null;
-    final dailyShare = (recent30DayIncome / 30.0) * (sharePercent / 100.0);
-    if (dailyShare <= 0) return null;
-    return math.max(1, (remaining / dailyShare).ceil());
+    final safePct = sharePercent.clamp(0, 100);
+    if (recent30DayIncome <= 0 || safePct <= 0) return null;
+    final dailyShare = (recent30DayIncome / 30.0) * (safePct / 100.0);
+    if (!dailyShare.isFinite || dailyShare <= 0) return null;
+    final est = remaining / dailyShare;
+    if (!est.isFinite) return null;
+    return math.max(1, est.ceil());
   }
 }
 

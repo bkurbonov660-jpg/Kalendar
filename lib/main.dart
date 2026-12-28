@@ -13,7 +13,11 @@ import 'ui/features/shell/app_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await initializeDateFormatting('ru_RU');
+  try {
+    await initializeDateFormatting('ru_RU');
+  } catch (_) {
+    // Non-fatal fallback.
+  }
 
   final repository = RitmRepository(
     databaseService: LocalDatabaseService(),
@@ -21,26 +25,35 @@ Future<void> main() async {
     notificationService: NotificationService(),
   );
   final controller = AppController(repository: repository);
-  await controller.initialize();
-
   runApp(RitmApp(controller: controller));
 }
 
-class RitmApp extends StatelessWidget {
+class RitmApp extends StatefulWidget {
   const RitmApp({super.key, required this.controller});
   final AppController controller;
 
   @override
+  State<RitmApp> createState() => _RitmAppState();
+}
+
+class _RitmAppState extends State<RitmApp> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.initialize();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: widget.controller,
       builder: (context, _) {
         return MaterialApp(
           title: 'Ritm',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
-          themeMode: controller.settings.themeMode,
+          themeMode: widget.controller.settings.themeMode,
           locale: const Locale('ru', 'RU'),
           supportedLocales: const [
             Locale('ru', 'RU'),
@@ -50,7 +63,7 @@ class RitmApp extends StatelessWidget {
             ...GlobalMaterialLocalizations.delegates,
             GlobalWidgetsLocalizations.delegate,
           ],
-          home: AppShell(controller: controller),
+          home: AppShell(controller: widget.controller),
         );
       },
     );

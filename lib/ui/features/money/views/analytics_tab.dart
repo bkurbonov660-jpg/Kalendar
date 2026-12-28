@@ -1,13 +1,16 @@
+import 'dart:math' as math;
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/calculators/shift_calculator.dart';
+import '../../../../domain/models/app_settings.dart';
 import '../../../core/app_controller.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
 
-/// Analytics overview tab with period toggle, hero income card, KPI grid,
-/// clean fl_chart visualizations (light & dark safe), and weekday heatmap.
+/// Analytics overview tab with period toggle, hero income card (supporting PayMode.monthly),
+/// safe fl_chart visualizations (light & dark safe), and weekday heatmap.
 class AnalyticsTab extends StatefulWidget {
   const AnalyticsTab({super.key, required this.controller});
   final AppController controller;
@@ -23,6 +26,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
   Widget build(BuildContext context) {
     final c = context.ritm;
     final ctrl = widget.controller;
+    final s = ctrl.settings;
     final cur = ctrl.activeCurrency;
     final now = DateTime.now();
 
@@ -32,16 +36,81 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
       isYearView: _isYear,
       now: now,
     );
-    final earned = ctrl.convertFromPrimary(stats.earnedIncome);
-    final planned = ctrl.convertFromPrimary(stats.plannedIncome);
-    final forecast = ctrl.convertFromPrimary(stats.forecastIncome);
-    final base = ctrl.convertFromPrimary(stats.baseIncome);
-    final bonus = ctrl.convertFromPrimary(stats.bonusIncome);
-    final otMoney = ctrl.convertFromPrimary(stats.overtimeIncome);
-    final penalty = ctrl.convertFromPrimary(stats.penaltyAmount);
+    final isMonthly = s.payMode == PayMode.monthly;
+    final double monthlyEarned;
+    final double monthlyPlanned;
+    if (isMonthly) {
+      if (_isYear) {
+        final yearPrefix = '${now.year.toString().padLeft(4, '0')}-';
+        double sumClosed = 0;
+        s.closedSalaryMonths.forEach((k, v) {
+          if (k.startsWith(yearPrefix)) sumClosed += v;
+        });
+        monthlyEarned = ctrl.convertFromPrimary(sumClosed);
+        monthlyPlanned = ctrl.convertFromPrimary(
+          s.isSalaryClosedForMonth(now) ? 0 : s.monthlySalary,
+        );
+      } else {
+        final closedAmt = s.closedSalaryAmountForMonth(now);
+        monthlyEarned =
+            closedAmt != null ? ctrl.convertFromPrimary(closedAmt) : 0.0;
+        monthlyPlanned =
+            closedAmt != null ? 0.0 : ctrl.convertFromPrimary(s.monthlySalary);
+      }
+    } else {
+      monthlyEarned = 0.0;
+      monthlyPlanned = 0.0;
+    }
+
+    final earned = isMonthly
+        ? monthlyEarned
+        : ctrl.convertFromPrimary(stats.earnedIncome);
+    final planned = isMonthly
+        ? monthlyPlanned
+        : ctrl.convertFromPrimary(stats.plannedIncome);
+    final forecast = isMonthly
+        ? (monthlyEarned + monthlyPlanned)
+        : ctrl.convertFromPrimary(stats.forecastIncome);
+
+    // Show confirmed breakdown when earned > 0 so it matches the hero number!
+    final useConfirmedBreakdown = !isMonthly && stats.confirmedShifts > 0;
+    final base = ctrl.convertFromPrimary(
+      useConfirmedBreakdown ? stats.confirmedBaseIncome : stats.baseIncome,
+    );
+    final bonus = ctrl.convertFromPrimary(
+      useConfirmedBreakdown ? stats.confirmedBonusIncome : stats.bonusIncome,
+    );
+    final otMoney = ctrl.convertFromPrimary(
+      useConfirmedBreakdown
+          ? stats.confirmedOvertimeIncome
+          : stats.overtimeIncome,
+    );
+    final penalty = ctrl.convertFromPrimary(
+      useConfirmedBreakdown
+          ? stats.confirmedPenaltyAmount
+          : stats.penaltyAmount,
+    );
     final avgShift = ctrl.convertFromPrimary(stats.averageShiftIncome);
 
-    final buckets = ctrl.monthlyBuckets;
+    final allBuckets = ctrl.monthlyBuckets;
+    final buckets = allBuckets.length > 12
+        ? allBuckets.sublist(allBuckets.length - 12)
+        : allBuckets;
+    final multiYear = buckets.length >= 2 &&
+        buckets.first.month.year != buckets.last.month.year;
+
+    final chartValues =
+        buckets.map((b) => ctrl.convertFromPrimary(b.income)).toList();
+    final rawMin = chartValues.isEmpty ? 0.0 : chartValues.reduce(math.min);
+    final rawMax = chartValues.isEmpty ? 0.0 : chartValues.reduce(math.max);
+    final minY = rawMin < 0 ? rawMin * 1.15 : 0.0;
+    final maxY = rawMax > 0
+        ? rawMax * 1.2
+        : (rawMin < 0 ? math.max(1.0, rawMin.abs() * 0.2) : 100.0);
+    final bottomInterval = buckets.length <= 6
+        ? 1.0
+        : (buckets.length / 6).ceilToDouble();
+
     final weekdayData = ctrl.weekdayStats;
     const weekdays = ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
 
@@ -52,10 +121,13 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
           children: [
             Expanded(
               child: Text(
-                _isYear ? 'Итоги ${now.year} года' : AppFormatters.monthYearCapitalized(now),
+                _isYear
+                    ? 'Итоги ${now.year} года'
+                    : AppFormatters.monthYearCapitalized(now),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
+            const SizedBox(width: 8),
             SegmentedButton<bool>(
               showSelectedIcon: false,
               style: SegmentedButton.styleFrom(
@@ -69,7 +141,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                 ButtonSegment(value: true, label: Text('Год')),
               ],
               selected: {_isYear},
-              onSelectionChanged: (s) => setState(() => _isYear = s.first),
+              onSelectionChanged: (sel) => setState(() => _isYear = sel.first),
             ),
           ],
         ),
@@ -87,17 +159,21 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
             children: [
               Row(
                 children: [
-                  Text(
-                    _isYear ? 'ЗАРАБОТАНО ЗА ГОД' : 'ЗАРАБОТАНО ЗА МЕСЯЦ',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                      color: Colors.white60,
+                  Expanded(
+                    child: Text(
+                      _isYear ? 'ЗАРАБОТАНО ЗА ГОД' : 'ЗАРАБОТАНО ЗА МЕСЯЦ',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.1,
+                        color: Colors.white60,
+                      ),
                     ),
                   ),
-                  const Spacer(),
-                  if (stats.previousPeriodIncome > 0)
+                  if (!isMonthly && stats.previousPeriodIncome > 0) ...[
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
@@ -121,6 +197,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                         ),
                       ),
                     ),
+                  ],
                 ],
               ),
               const SizedBox(height: 8),
@@ -139,18 +216,29 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Ожидается по сменам: ${AppFormatters.money(planned, cur)} · План: ${AppFormatters.money(forecast, cur)}',
+                isMonthly
+                    ? 'Режим оклада · ожидается: ${AppFormatters.money(planned, cur)}'
+                    : 'Ожидается: ${AppFormatters.money(planned, cur)} · Прогноз: ${AppFormatters.money(forecast, cur)}',
                 style: const TextStyle(color: Colors.white70, fontSize: 12.5),
               ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  _DarkStat('Ставка', AppFormatters.moneyCompact(base, cur), Colors.white),
-                  _DarkStat('Премии', AppFormatters.moneyCompact(bonus, cur), const Color(0xFFF5C84C)),
-                  _DarkStat('Перераб.', AppFormatters.moneyCompact(otMoney, cur), const Color(0xFF39E5A5)),
-                  _DarkStat('Штрафы', AppFormatters.moneyCompact(penalty, cur), const Color(0xFFFF827A)),
-                ],
-              ),
+              if (!isMonthly) ...[
+                const SizedBox(height: 12),
+                Text(
+                  useConfirmedBreakdown
+                      ? 'По закрытым сменам:'
+                      : 'По запланированным сменам:',
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    _DarkStat('Ставка', AppFormatters.moneyCompact(base, cur), Colors.white),
+                    _DarkStat('Премии', AppFormatters.moneyCompact(bonus, cur), const Color(0xFFF5C84C)),
+                    _DarkStat('Перераб.', AppFormatters.moneyCompact(otMoney, cur), const Color(0xFF39E5A5)),
+                    _DarkStat('Штрафы', AppFormatters.moneyCompact(penalty, cur), const Color(0xFFFF827A)),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -213,7 +301,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
         const SizedBox(height: 18),
 
         // Income line chart
-        Text('Динамика доходов', style: Theme.of(context).textTheme.titleLarge),
+        Text('Динамика доходов (смены)', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(16),
@@ -233,11 +321,9 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                   height: 190,
                   child: LineChart(
                     LineChartData(
-                      minY: 0,
-                      maxY: buckets
-                              .map((b) => ctrl.convertFromPrimary(b.income))
-                              .reduce((a, b) => a > b ? a : b) *
-                          1.2,
+                      clipData: const FlClipData.all(),
+                      minY: minY,
+                      maxY: maxY,
                       gridData: const FlGridData(show: false),
                       borderData: FlBorderData(show: false),
                       titlesData: FlTitlesData(
@@ -250,16 +336,22 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                         bottomTitles: AxisTitles(
                           sideTitles: SideTitles(
                             showTitles: true,
-                            interval: 1,
+                            interval: bottomInterval,
+                            reservedSize: 28,
                             getTitlesWidget: (v, _) {
-                              final idx = v.toInt();
-                              if (idx < 0 || idx >= buckets.length) {
+                              final idx = v.round();
+                              if ((v - idx).abs() > 0.01 ||
+                                  idx < 0 ||
+                                  idx >= buckets.length) {
                                 return const SizedBox.shrink();
                               }
                               return Padding(
                                 padding: const EdgeInsets.only(top: 6),
                                 child: Text(
-                                  AppFormatters.monthShort(buckets[idx].month),
+                                  AppFormatters.monthShort(
+                                    buckets[idx].month,
+                                    includeYear: multiYear,
+                                  ),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     color: c.textSecondary,
@@ -273,15 +365,17 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                           sideTitles: SideTitles(
                             showTitles: true,
                             reservedSize: 44,
-                            getTitlesWidget: (v, _) => v == 0
-                                ? const SizedBox.shrink()
-                                : Text(
-                                    AppFormatters.cellMoney(v),
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      color: c.textSecondary,
-                                    ),
-                                  ),
+                            maxIncluded: false,
+                            getTitlesWidget: (v, _) =>
+                                (rawMax > 0 && v == 0)
+                                    ? const SizedBox.shrink()
+                                    : Text(
+                                        AppFormatters.cellMoney(v),
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: c.textSecondary,
+                                        ),
+                                      ),
                           ),
                         ),
                       ),
@@ -289,12 +383,10 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                         LineChartBarData(
                           spots: [
                             for (int i = 0; i < buckets.length; i++)
-                              FlSpot(
-                                i.toDouble(),
-                                ctrl.convertFromPrimary(buckets[i].income),
-                              ),
+                              FlSpot(i.toDouble(), chartValues[i]),
                           ],
                           isCurved: true,
+                          preventCurveOverShooting: true,
                           curveSmoothness: 0.3,
                           color: c.primary,
                           barWidth: 3.5,

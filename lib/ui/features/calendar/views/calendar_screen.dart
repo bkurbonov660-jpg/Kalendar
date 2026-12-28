@@ -63,6 +63,41 @@ class _CalendarScreenState extends State<CalendarScreen> {
     });
   }
 
+  Future<void> _confirmDeleteSelected(Shift shift, String key) async {
+    final ctrl = widget.controller;
+    if (shift.isConfirmed) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) => AlertDialog(
+          title: const Text('Удалить закрытую смену?'),
+          content: Text(
+            shift.hasAppliedSplit
+                ? 'Начисление в цели и подушку по этой смене будет возвращено.'
+                : 'Закрытая смена будет удалена из календаря.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: dlgCtx.ritm.danger,
+                foregroundColor: dlgCtx.ritm.onDanger,
+              ),
+              onPressed: () => Navigator.of(dlgCtx).pop(true),
+              child: const Text('Удалить'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      await ctrl.deleteShift(key, reverseSplit: shift.hasAppliedSplit);
+    } else {
+      await ctrl.deleteShift(key);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
@@ -82,6 +117,22 @@ class _CalendarScreenState extends State<CalendarScreen> {
       isYearView: false,
       now: now,
     );
+
+    final hasBoth =
+        monthStats.earnedIncome > 0 && monthStats.plannedIncome > 0;
+    final thirdLabel = hasBoth
+        ? 'Факт / План'
+        : (monthStats.earnedIncome > 0 ? 'Получено' : 'План');
+    final thirdValue = hasBoth
+        ? '${AppFormatters.cellMoney(ctrl.convertFromPrimary(monthStats.earnedIncome))} / ${AppFormatters.cellMoney(ctrl.convertFromPrimary(monthStats.plannedIncome))}'
+        : AppFormatters.moneyCompact(
+            ctrl.convertFromPrimary(
+              monthStats.earnedIncome > 0
+                  ? monthStats.earnedIncome
+                  : monthStats.plannedIncome,
+            ),
+            cur,
+          );
 
     return Scaffold(
       appBar: AppBar(
@@ -129,7 +180,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
+                      horizontal: 10,
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
@@ -137,31 +188,28 @@ class _CalendarScreenState extends State<CalendarScreen> {
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
-                        _MiniChip(
-                          label: 'Закрыто',
-                          value: '${monthStats.confirmedShifts}/${monthStats.workShifts}',
-                        ),
-                        _MiniChip(
-                          label: 'Часов',
-                          value: AppFormatters.hours(monthStats.totalHours),
-                        ),
-                        _MiniChip(
-                          label: monthStats.earnedIncome > 0
-                              ? 'Получено'
-                              : 'План',
-                          value: AppFormatters.moneyCompact(
-                            ctrl.convertFromPrimary(
-                              monthStats.earnedIncome > 0
-                                  ? monthStats.earnedIncome
-                                  : monthStats.plannedIncome,
-                            ),
-                            cur,
+                        Expanded(
+                          child: _MiniChip(
+                            label: 'Закрыто',
+                            value:
+                                '${monthStats.confirmedShifts}/${monthStats.workShifts}',
                           ),
-                          color: monthStats.earnedIncome > 0
-                              ? c.primary
-                              : c.teal,
+                        ),
+                        Expanded(
+                          child: _MiniChip(
+                            label: 'Часов',
+                            value: AppFormatters.hours(monthStats.totalHours),
+                          ),
+                        ),
+                        Expanded(
+                          child: _MiniChip(
+                            label: thirdLabel,
+                            value: thirdValue,
+                            color: monthStats.earnedIncome > 0
+                                ? c.primary
+                                : c.teal,
+                          ),
                         ),
                       ],
                     ),
@@ -207,9 +255,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 physics: const BouncingScrollPhysics(),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 7,
-                  mainAxisSpacing: settings.compactCalendar ? 5 : 7,
-                  crossAxisSpacing: settings.compactCalendar ? 5 : 7,
-                  childAspectRatio: settings.compactCalendar ? 1.05 : 0.88,
+                  mainAxisSpacing: settings.compactCalendar ? 5 : 6,
+                  crossAxisSpacing: settings.compactCalendar ? 5 : 6,
+                  childAspectRatio: settings.compactCalendar ? 0.96 : 0.78,
                 ),
                 itemCount: grid.length,
                 itemBuilder: (context, index) {
@@ -283,12 +331,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
                           ? null
                           : () async {
                               final keys = _selectedKeys.toList()..sort();
-                              await showShiftEditorSheet(
+                              final saved = await showShiftEditorSheet(
                                 context,
                                 controller: ctrl,
                                 dateKeys: keys,
                               );
-                              if (mounted) {
+                              if (saved && mounted) {
                                 setState(() {
                                   _multiSelect = false;
                                   _selectedKeys.clear();
@@ -324,7 +372,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   : null,
               onDelete: selectedShift == null
                   ? null
-                  : () => ctrl.deleteShift(selectedKey),
+                  : () => _confirmDeleteSelected(selectedShift, selectedKey),
             ),
         ],
       ),
@@ -399,52 +447,60 @@ class _CalendarCell extends StatelessWidget {
               width: isSelected || isToday ? 2 : 0,
             ),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      '$day',
+                      style: TextStyle(
+                        fontSize: compact ? 13 : 14,
+                        height: 1.05,
+                        fontWeight: shift != null || isToday
+                            ? FontWeight.w800
+                            : FontWeight.w500,
+                        color: fg,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (isCompleted && shift != null && shift!.type.isWorking)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 1),
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          size: 9,
+                          color: c.primary,
+                        ),
+                      ),
+                  ],
+                ),
+                if (!compact && shift != null) ...[
+                  const SizedBox(height: 1),
                   Text(
-                    '$day',
+                    showIncome &&
+                            shift!.type.isWorking &&
+                            shift!.totalIncome != 0
+                        ? AppFormatters.cellMoney(convertPay(shift!))
+                        : shift!.type.shortLabel,
+                    maxLines: 1,
                     style: TextStyle(
-                      fontSize: compact ? 13.5 : 14.5,
-                      fontWeight: shift != null || isToday
-                          ? FontWeight.w800
-                          : FontWeight.w500,
-                      color: fg,
+                      fontSize: 9.5,
+                      height: 1.05,
+                      fontWeight: FontWeight.w700,
+                      color: fg.withValues(alpha: 0.92),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
-                  if (isCompleted && shift != null && shift!.type.isWorking)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 2),
-                      child: Icon(
-                        Icons.check_circle_rounded,
-                        size: 9,
-                        color: c.primary,
-                      ),
-                    ),
                 ],
-              ),
-              if (!compact && shift != null) ...[
-                const SizedBox(height: 1),
-                Text(
-                  showIncome && shift!.type.isWorking && shift!.totalIncome > 0
-                      ? AppFormatters.cellMoney(convertPay(shift!))
-                      : shift!.type.shortLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: fg.withValues(alpha: 0.9),
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -524,12 +580,16 @@ class _SelectedDayPanel extends StatelessWidget {
               children: [
                 Text(
                   AppFormatters.dayFullMonth(date),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 2),
                 if (s == null)
                   Text(
                     'Нет записи',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall,
                   )
                 else if (s.type == ShiftType.off)
@@ -542,7 +602,7 @@ class _SelectedDayPanel extends StatelessWidget {
                 else
                   Text(
                     '${s.isConfirmed ? 'Закрыта' : 'Ожидается'} · ${s.startTime}–${s.endTime}'
-                    '${s.totalIncome > 0 ? ' · ${AppFormatters.money(controller.shiftEstimatedPay(s), cur)}' : ''}',
+                    '${s.totalIncome != 0 ? ' · ${AppFormatters.money(controller.shiftEstimatedPay(s), cur)}' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -554,20 +614,21 @@ class _SelectedDayPanel extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(width: 8),
           if (onClose != null) ...[
             FilledButton(
               style: FilledButton.styleFrom(
                 backgroundColor: c.goldBar,
                 foregroundColor: c.onGold,
                 minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
               onPressed: onClose,
               child: const Text('Закрыть'),
             ),
-            const SizedBox(width: 4),
             IconButton(
               tooltip: 'Изменить',
+              visualDensity: VisualDensity.compact,
               onPressed: onEdit,
               icon: Icon(Icons.edit_outlined, size: 19, color: c.textSecondary),
             ),
@@ -575,13 +636,14 @@ class _SelectedDayPanel extends StatelessWidget {
             if (onDelete != null)
               IconButton(
                 tooltip: 'Удалить',
+                visualDensity: VisualDensity.compact,
                 onPressed: onDelete,
                 icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.danger),
               ),
             FilledButton(
               style: FilledButton.styleFrom(
                 minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 13),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
               onPressed: onEdit,
               child: Text(s == null ? 'Добавить' : 'Правка'),
@@ -625,20 +687,34 @@ class _MiniChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w800,
-            color: color ?? c.textPrimary,
-            fontFeatures: const [FontFeature.tabularFigures()],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: color ?? c.textPrimary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
           ),
-        ),
-        Text(label, style: TextStyle(fontSize: 10.5, color: c.textSecondary)),
-      ],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(fontSize: 10, color: c.textSecondary),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

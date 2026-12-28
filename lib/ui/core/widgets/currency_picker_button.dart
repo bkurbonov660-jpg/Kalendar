@@ -85,8 +85,9 @@ class CurrencyPickerButton extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    controller.rates.isFallback ? 'Базовый курс' : 'ЦБ РФ',
+                    controller.rates.source,
                     style: Theme.of(sheetCtx).textTheme.bodySmall,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
@@ -118,17 +119,22 @@ class CurrencyPickerButton extends StatelessWidget {
                     leading: Container(
                       width: 38,
                       height: 38,
+                      padding: const EdgeInsets.all(4),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: isSelected ? c.primaryContainer : c.cardTint,
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Text(
-                        cur.symbol,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: isSelected ? c.primary : c.textPrimary,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          cur.symbol,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: isSelected ? c.primary : c.textPrimary,
+                          ),
                         ),
                       ),
                     ),

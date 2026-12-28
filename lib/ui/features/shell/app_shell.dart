@@ -22,6 +22,7 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _index = 0;
   bool _onboardingPrompted = false;
+  bool _celebrationShowing = false;
 
   @override
   void initState() {
@@ -38,17 +39,23 @@ class _AppShellState extends State<AppShell> {
 
   void _maybeShowOnboarding() {
     if (_onboardingPrompted || !mounted) return;
-    if (widget.controller.isLoading) return;
+    if (widget.controller.isLoading || widget.controller.startupError != null) {
+      return;
+    }
     if (!widget.controller.settings.onboardingDone &&
         !widget.controller.hasAnyData) {
       _onboardingPrompted = true;
-      showOnboardingSheet(
-        context,
-        controller: widget.controller,
-        onComplete: () => widget.controller.setOnboardingDone(true),
-        onQuickAutoFill: () =>
-            showAutoFillSheet(context, controller: widget.controller),
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showOnboardingSheet(
+          context,
+          controller: widget.controller,
+          onComplete: () => widget.controller.setOnboardingDone(true),
+          onQuickAutoFill: () =>
+              showAutoFillSheet(context, controller: widget.controller),
+          onOpenCalendar: () => _navigateTab(1),
+        );
+      });
     }
   }
 
@@ -57,11 +64,15 @@ class _AppShellState extends State<AppShell> {
     _maybeShowOnboarding();
 
     final celebration = widget.controller.consumeCelebration();
-    if (celebration != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+    if (celebration != null && !_celebrationShowing) {
+      _celebrationShowing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) {
+          _celebrationShowing = false;
+          return;
+        }
         final c = context.ritm;
-        showDialog<void>(
+        await showDialog<void>(
           context: context,
           builder: (dlgCtx) => AlertDialog(
             backgroundColor: c.card,
@@ -75,6 +86,7 @@ class _AppShellState extends State<AppShell> {
             ],
           ),
         );
+        _celebrationShowing = false;
       });
     }
 
@@ -105,6 +117,41 @@ class _AppShellState extends State<AppShell> {
           );
         }
 
+        if (widget.controller.startupError != null) {
+          return Scaffold(
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Icon(Icons.lock_outline_rounded, size: 52, color: c.danger),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Не удалось открыть хранилище',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      widget.controller.startupError!,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 24),
+                    FilledButton.icon(
+                      onPressed: () => widget.controller.initialize(),
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
         final pages = [
           HomeScreen(
             controller: widget.controller,
@@ -112,7 +159,10 @@ class _AppShellState extends State<AppShell> {
           ),
           CalendarScreen(controller: widget.controller),
           MoneyScreen(controller: widget.controller),
-          SettingsScreen(controller: widget.controller),
+          SettingsScreen(
+            controller: widget.controller,
+            onNavigateTab: _navigateTab,
+          ),
         ];
 
         final isLight = Theme.of(context).brightness == Brightness.light;
@@ -129,7 +179,7 @@ class _AppShellState extends State<AppShell> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
                 child: Container(
-                  height: 58,
+                  constraints: const BoxConstraints(minHeight: 58),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 5,
                     vertical: 5,
@@ -213,9 +263,10 @@ class _DockItem extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(24),
           onTap: onTap,
-          child: SizedBox(
-            height: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
@@ -223,14 +274,18 @@ class _DockItem extends StatelessWidget {
                   size: 20,
                   color: selected ? activeColor : inactiveColor,
                 ),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected ? activeColor : inactiveColor,
+                const SizedBox(height: 1),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected ? activeColor : inactiveColor,
+                    ),
                   ),
                 ),
               ],

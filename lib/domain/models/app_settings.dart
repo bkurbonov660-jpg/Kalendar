@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'app_currency.dart';
@@ -85,6 +87,7 @@ class AppSettings {
     this.payMode = PayMode.daily,
     this.monthlySalary = 0,
     this.lastClosedSalaryMonth = '',
+    this.closedSalaryMonths = const {},
     this.autoSplitOnClose = true,
   });
 
@@ -117,18 +120,64 @@ class AppSettings {
   final double defaultShiftIncome;
   final PayMode payMode;
   final double monthlySalary;
-  final String lastClosedSalaryMonth; // e.g. '2026-12'
+  final String lastClosedSalaryMonth; // Legacy single-month field
+  final Map<String, double> closedSalaryMonths; // 'YYYY-MM' -> actual salary
   final bool autoSplitOnClose;
 
+  static const Set<String> knownKeys = {
+    'theme_mode',
+    'primary_currency',
+    'display_currency',
+    'first_day_of_week',
+    'compact_calendar',
+    'show_income_in_cells',
+    'show_bonus',
+    'show_overtime',
+    'show_penalty',
+    'show_mood',
+    'tax_regime',
+    'custom_tax_rate',
+    'tax_period',
+    'split_main_pct',
+    'split_emergency_pct',
+    'split_expenses_pct',
+    'emergency_months_target',
+    'emergency_plan_months',
+    'include_emergency_in_plan',
+    'emergency_use_custom_target',
+    'notifications_enabled',
+    'reminder_hour',
+    'reminder_minute',
+    'streak_count',
+    'last_activity_date',
+    'onboarding_done',
+    'default_shift_income',
+    'pay_mode',
+    'monthly_salary',
+    'last_closed_salary_month',
+    'closed_salary_months',
+    'auto_split_on_close',
+  };
+
   double get effectiveTaxRate => switch (taxRegime) {
-    TaxRegime.custom => customTaxRate.clamp(0.0, 0.85),
+    TaxRegime.custom =>
+      customTaxRate.isFinite ? customTaxRate.clamp(0.0, 0.85) : 0.10,
     _ => taxRegime.defaultRate,
   };
 
+  static String monthKey(DateTime month) =>
+      '${month.year.toString().padLeft(4, '0')}-${month.month.toString().padLeft(2, '0')}';
+
   bool isSalaryClosedForMonth(DateTime month) {
-    final key =
-        '${month.year.toString().padLeft(4, '0')}-${month.month.toString().padLeft(2, '0')}';
-    return lastClosedSalaryMonth == key;
+    final key = monthKey(month);
+    return closedSalaryMonths.containsKey(key) || lastClosedSalaryMonth == key;
+  }
+
+  double? closedSalaryAmountForMonth(DateTime month) {
+    final key = monthKey(month);
+    if (closedSalaryMonths.containsKey(key)) return closedSalaryMonths[key];
+    if (lastClosedSalaryMonth == key) return monthlySalary;
+    return null;
   }
 
   AppSettings copyWith({
@@ -163,6 +212,7 @@ class AppSettings {
     PayMode? payMode,
     double? monthlySalary,
     String? lastClosedSalaryMonth,
+    Map<String, double>? closedSalaryMonths,
     bool? autoSplitOnClose,
   }) => AppSettings(
     themeMode: themeMode ?? this.themeMode,
@@ -200,6 +250,7 @@ class AppSettings {
     monthlySalary: monthlySalary ?? this.monthlySalary,
     lastClosedSalaryMonth:
         lastClosedSalaryMonth ?? this.lastClosedSalaryMonth,
+    closedSalaryMonths: closedSalaryMonths ?? this.closedSalaryMonths,
     autoSplitOnClose: autoSplitOnClose ?? this.autoSplitOnClose,
   );
 
@@ -234,8 +285,29 @@ class AppSettings {
     'pay_mode': payMode.id,
     'monthly_salary': monthlySalary.toString(),
     'last_closed_salary_month': lastClosedSalaryMonth,
+    'closed_salary_months': jsonEncode(closedSalaryMonths),
     'auto_split_on_close': autoSplitOnClose ? '1' : '0',
   };
+
+  static double _parseNonNegativeDouble(
+    String? raw, {
+    double fallback = 0.0,
+    double? max,
+  }) {
+    final parsed = double.tryParse(raw ?? '');
+    if (parsed == null || !parsed.isFinite || parsed < 0) return fallback;
+    return max != null ? parsed.clamp(0.0, max) : parsed;
+  }
+
+  static int _parseNonNegativeInt(
+    String? raw, {
+    int fallback = 0,
+    int max = 1000000,
+  }) {
+    final parsed = int.tryParse(raw ?? '');
+    if (parsed == null || parsed < 0) return fallback;
+    return parsed > max ? max : parsed;
+  }
 
   factory AppSettings.fromKeyValueMap(Map<String, String> map) {
     final themeName = map['theme_mode'] ?? 'dark';
@@ -245,6 +317,43 @@ class AppSettings {
       _ => ThemeMode.dark,
     };
     final lastStr = map['last_activity_date'] ?? '';
+    final legacyClosedMonth = map['last_closed_salary_month'] ?? '';
+    final salary = _parseNonNegativeDouble(map['monthly_salary']);
+
+    final closedMonths = <String, double>{};
+    final closedRaw = map['closed_salary_months'];
+    if (closedRaw != null && closedRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(closedRaw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            final key = k.toString();
+            final amt = v is num ? v.toDouble() : double.tryParse(v.toString());
+            if (RegExp(r'^\d{4}-\d{2}$').hasMatch(key) &&
+                amt != null &&
+                amt.isFinite &&
+                amt >= 0) {
+              closedMonths[key] = amt;
+            }
+          });
+        }
+      } catch (_) {}
+    }
+    if (closedMonths.isEmpty &&
+        RegExp(r'^\d{4}-\d{2}$').hasMatch(legacyClosedMonth) &&
+        salary > 0) {
+      closedMonths[legacyClosedMonth] = salary;
+    }
+
+    var sMain = _parseNonNegativeInt(map['split_main_pct'], fallback: 50, max: 100);
+    var sEm = _parseNonNegativeInt(map['split_emergency_pct'], fallback: 20, max: 100);
+    var sExp = _parseNonNegativeInt(map['split_expenses_pct'], fallback: 30, max: 100);
+    if (sMain + sEm + sExp == 0) {
+      sMain = 50;
+      sEm = 20;
+      sExp = 30;
+    }
+
     return AppSettings(
       themeMode: theme,
       primaryCurrency: AppCurrency.fromCode(map['primary_currency']),
@@ -259,12 +368,15 @@ class AppSettings {
       showPenaltyField: (map['show_penalty'] ?? '1') == '1',
       showMoodField: (map['show_mood'] ?? '1') == '1',
       taxRegime: TaxRegime.fromId(map['tax_regime']),
-      customTaxRate:
-          (double.tryParse(map['custom_tax_rate'] ?? '') ?? 0.10).clamp(0.0, 0.85),
+      customTaxRate: _parseNonNegativeDouble(
+        map['custom_tax_rate'],
+        fallback: 0.10,
+        max: 0.85,
+      ),
       taxPeriod: TaxPeriod.fromId(map['tax_period']),
-      splitMainGoalPct: int.tryParse(map['split_main_pct'] ?? '') ?? 50,
-      splitEmergencyPct: int.tryParse(map['split_emergency_pct'] ?? '') ?? 20,
-      splitExpensesPct: int.tryParse(map['split_expenses_pct'] ?? '') ?? 30,
+      splitMainGoalPct: sMain,
+      splitEmergencyPct: sEm,
+      splitExpensesPct: sExp,
       emergencyMonthsTarget:
           (int.tryParse(map['emergency_months_target'] ?? '') ?? 3).clamp(1, 12),
       emergencyPlanMonths:
@@ -276,14 +388,14 @@ class AppSettings {
           (int.tryParse(map['reminder_hour'] ?? '') ?? 20).clamp(0, 23),
       reminderMinute:
           (int.tryParse(map['reminder_minute'] ?? '') ?? 0).clamp(0, 59),
-      streakCount: int.tryParse(map['streak_count'] ?? '') ?? 0,
+      streakCount: _parseNonNegativeInt(map['streak_count'], fallback: 0),
       lastActivityDate: lastStr.isEmpty ? null : DateTime.tryParse(lastStr),
       onboardingDone: map['onboarding_done'] == '1',
-      defaultShiftIncome:
-          double.tryParse(map['default_shift_income'] ?? '') ?? 0.0,
+      defaultShiftIncome: _parseNonNegativeDouble(map['default_shift_income']),
       payMode: PayMode.fromId(map['pay_mode']),
-      monthlySalary: double.tryParse(map['monthly_salary'] ?? '') ?? 0.0,
-      lastClosedSalaryMonth: map['last_closed_salary_month'] ?? '',
+      monthlySalary: salary,
+      lastClosedSalaryMonth: legacyClosedMonth,
+      closedSalaryMonths: closedMonths,
       autoSplitOnClose: (map['auto_split_on_close'] ?? '1') == '1',
     );
   }

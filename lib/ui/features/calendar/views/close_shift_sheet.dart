@@ -9,12 +9,12 @@ import '../../../core/formatters.dart';
 
 /// Sheet for explicitly confirming/closing a finished shift and previewing
 /// the automatic split into Goal / Emergency Cushion / Living Expenses.
-Future<void> showCloseShiftSheet(
+Future<bool> showCloseShiftSheet(
   BuildContext context, {
   required AppController controller,
   required Shift shift,
-}) {
-  return showModalBottomSheet<void>(
+}) async {
+  final res = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -25,6 +25,7 @@ Future<void> showCloseShiftSheet(
     ),
     builder: (ctx) => _CloseShiftBody(controller: controller, shift: shift),
   );
+  return res == true;
 }
 
 class _CloseShiftBody extends StatefulWidget {
@@ -39,19 +40,20 @@ class _CloseShiftBody extends StatefulWidget {
 class _CloseShiftBodyState extends State<_CloseShiftBody> {
   late TextEditingController _amountCtrl;
   late bool _splitEnabled;
+  bool _busy = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    final initial = widget.shift.totalIncome > 0
+    final hasCustomNegative = widget.shift.totalIncome < 0;
+    final initial = hasCustomNegative
         ? widget.shift.totalIncome
-        : widget.controller.settings.defaultShiftIncome;
+        : (widget.shift.totalIncome > 0
+            ? widget.shift.totalIncome
+            : widget.controller.settings.defaultShiftIncome);
     _amountCtrl = TextEditingController(
-      text: initial > 0
-          ? (initial == initial.roundToDouble()
-                ? initial.round().toString()
-                : initial.toString())
-          : '',
+      text: initial > 0 ? AppFormatters.editableNumber(initial) : '',
     );
     _splitEnabled = widget.controller.settings.autoSplitOnClose;
   }
@@ -63,22 +65,55 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
   }
 
   Future<void> _confirm() async {
-    final entered = AppFormatters.parseAmount(_amountCtrl.text) ?? 0.0;
+    if (_busy) return;
+    final raw = _amountCtrl.text.trim();
+    double entered = 0.0;
+    if (raw.isNotEmpty) {
+      final parsed = AppFormatters.parseAmount(raw);
+      if (parsed == null) {
+        setState(() => _error = 'Введите корректную сумму (число ≥ 0).');
+        return;
+      }
+      entered = parsed;
+    }
+
     final bonus = widget.shift.bonus;
     final ot = widget.shift.overtime;
     final pen = widget.shift.penalty;
-    // Keep base income aligned with user's confirmed total if they tweaked it.
-    final base = (entered - bonus - ot + pen).clamp(0.0, double.infinity);
+    final adjustedBase = entered - bonus - ot + pen;
 
-    await widget.controller.confirmAndCloseShift(
-      widget.shift,
-      actualIncome: base,
-      actualBonus: bonus,
-      actualOvertime: ot,
-      actualPenalty: pen,
-      splitIncome: _splitEnabled && entered > 0,
-    );
-    if (mounted) Navigator.of(context).pop();
+    // If user lowered the confirmed total below (bonus + overtime - penalty),
+    // store the exact entered total cleanly instead of silently inflating it!
+    final double actualIncome;
+    final double actualBonus;
+    final double actualOvertime;
+    final double actualPenalty;
+    if (adjustedBase >= 0) {
+      actualIncome = adjustedBase;
+      actualBonus = bonus;
+      actualOvertime = ot;
+      actualPenalty = pen;
+    } else {
+      actualIncome = entered;
+      actualBonus = 0;
+      actualOvertime = 0;
+      actualPenalty = 0;
+    }
+
+    setState(() => _busy = true);
+    try {
+      await widget.controller.confirmAndCloseShift(
+        widget.shift,
+        actualIncome: actualIncome,
+        actualBonus: actualBonus,
+        actualOvertime: actualOvertime,
+        actualPenalty: actualPenalty,
+        splitIncome: _splitEnabled && entered > 0,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -130,8 +165,9 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
                 labelText: 'Заработано за смену (${cur.symbol})',
                 hintText: 'Например, 5000',
                 prefixIcon: const Icon(Icons.payments_outlined, size: 20),
+                errorText: _error,
               ),
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _error = null),
             ),
             const SizedBox(height: 12),
             SwitchListTile(
@@ -178,7 +214,7 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
             ],
             const SizedBox(height: 18),
             FilledButton.icon(
-              onPressed: _confirm,
+              onPressed: _busy ? null : _confirm,
               icon: const Icon(Icons.check_circle_rounded, size: 19),
               label: Text(
                 entered > 0
@@ -232,13 +268,15 @@ class _CloseMonthlySalaryBody extends StatefulWidget {
 class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
   late TextEditingController _amountCtrl;
   late bool _splitEnabled;
+  bool _busy = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     final sal = widget.controller.settings.monthlySalary;
     _amountCtrl = TextEditingController(
-      text: sal > 0 ? sal.round().toString() : '',
+      text: sal > 0 ? AppFormatters.editableNumber(sal) : '',
     );
     _splitEnabled = widget.controller.settings.autoSplitOnClose;
   }
@@ -247,6 +285,26 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
   void dispose() {
     _amountCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final parsed = AppFormatters.parseAmount(_amountCtrl.text);
+    if (parsed == null || parsed <= 0) {
+      setState(() => _error = 'Введите сумму зарплаты больше 0.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.controller.closeMonthlySalary(
+        widget.month,
+        amountInPrimary: parsed,
+        splitIncome: _splitEnabled,
+      );
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -293,8 +351,9 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
               decoration: InputDecoration(
                 labelText: 'Сумма зарплаты (${cur.symbol})',
                 hintText: 'Например, 80000',
+                errorText: _error,
               ),
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _error = null),
             ),
             const SizedBox(height: 10),
             SwitchListTile(
@@ -340,15 +399,7 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
             ],
             const SizedBox(height: 18),
             FilledButton.icon(
-              onPressed: () async {
-                if (entered <= 0) return;
-                await widget.controller.closeMonthlySalary(
-                  widget.month,
-                  amountInPrimary: entered,
-                  splitIncome: _splitEnabled,
-                );
-                if (context.mounted) Navigator.of(context).pop();
-              },
+              onPressed: _busy || entered <= 0 ? null : _submit,
               icon: const Icon(Icons.check_circle_rounded, size: 19),
               label: const Text('Подтвердить получение'),
             ),
@@ -383,6 +434,7 @@ class _SplitRow extends StatelessWidget {
         Expanded(
           child: Text(label, style: Theme.of(context).textTheme.bodySmall),
         ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: const TextStyle(

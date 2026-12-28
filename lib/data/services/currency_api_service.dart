@@ -43,6 +43,12 @@ class CurrencyApiService {
     );
   }
 
+  static double? _parsePositiveFinite(dynamic raw) {
+    final v = raw is num ? raw.toDouble() : double.tryParse(raw?.toString() ?? '');
+    if (v == null || !v.isFinite || v <= 0) return null;
+    return v;
+  }
+
   static ExchangeRateSnapshot? parseCbrJson(String rawBody) {
     final decoded = jsonDecode(rawBody);
     if (decoded is! Map<String, dynamic>) return null;
@@ -50,23 +56,30 @@ class CurrencyApiService {
     if (valute is! Map<String, dynamic>) return null;
 
     final rates = <AppCurrency, double>{AppCurrency.rub: 1.0};
+    var parsedCount = 0;
     for (final currency in AppCurrency.values) {
       if (currency == AppCurrency.rub) continue;
       final entry = valute[currency.code];
-      if (entry is Map<String, dynamic>) {
-        final nominal = (entry['Nominal'] as num?)?.toDouble() ?? 1.0;
-        final value = (entry['Value'] as num?)?.toDouble();
-        if (value != null && value > 0 && nominal > 0) {
-          rates[currency] = value / nominal;
+      if (entry is Map) {
+        final nominal = _parsePositiveFinite(entry['Nominal']) ?? 1.0;
+        final value = _parsePositiveFinite(entry['Value']);
+        if (value != null) {
+          final rate = value / nominal;
+          if (rate.isFinite && rate > 0) {
+            rates[currency] = rate;
+            parsedCount++;
+          }
         }
       }
       rates.putIfAbsent(currency, () => currency.defaultRubPerUnit);
     }
 
+    if (parsedCount == 0) return null;
+
     return ExchangeRateSnapshot(
       rubPerUnit: rates,
       updatedAt: DateTime.now(),
-      source: 'ЦБ РФ (daily_json)',
+      source: 'ЦБ РФ',
       isFallback: false,
     );
   }
@@ -78,15 +91,22 @@ class CurrencyApiService {
     if (map is! Map<String, dynamic>) return null;
 
     final rates = <AppCurrency, double>{AppCurrency.rub: 1.0};
+    var parsedCount = 0;
     for (final currency in AppCurrency.values) {
       if (currency == AppCurrency.rub) continue;
-      final unitsPerRub = (map[currency.code] as num?)?.toDouble();
-      if (unitsPerRub != null && unitsPerRub > 0) {
-        rates[currency] = 1.0 / unitsPerRub;
-      } else {
-        rates[currency] = currency.defaultRubPerUnit;
+      final unitsPerRub = _parsePositiveFinite(map[currency.code]);
+      if (unitsPerRub != null) {
+        final rate = 1.0 / unitsPerRub;
+        if (rate.isFinite && rate > 0) {
+          rates[currency] = rate;
+          parsedCount++;
+          continue;
+        }
       }
+      rates[currency] = currency.defaultRubPerUnit;
     }
+
+    if (parsedCount == 0) return null;
 
     return ExchangeRateSnapshot(
       rubPerUnit: rates,

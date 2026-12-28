@@ -101,6 +101,10 @@ class Shift {
     this.mood,
     this.isConfirmed = false,
     this.confirmedAt,
+    this.appliedSplitGoalId,
+    this.appliedSplitGoalAmount = 0,
+    this.appliedSplitEmergencyId,
+    this.appliedSplitEmergencyAmount = 0,
   });
 
   final String dateKey;
@@ -118,6 +122,16 @@ class Shift {
   /// Until then, [totalIncome] counts as planned/expected rather than earned.
   final bool isConfirmed;
   final DateTime? confirmedAt;
+
+  /// Exact deposits applied when this shift was closed, enabling lossless reversal.
+  final String? appliedSplitGoalId;
+  final double appliedSplitGoalAmount;
+  final String? appliedSplitEmergencyId;
+  final double appliedSplitEmergencyAmount;
+
+  bool get hasAppliedSplit =>
+      (appliedSplitGoalId != null && appliedSplitGoalAmount > 0) ||
+      (appliedSplitEmergencyId != null && appliedSplitEmergencyAmount > 0);
 
   double get totalIncome =>
       type == ShiftType.off ? 0.0 : (income + bonus + overtime - penalty);
@@ -185,6 +199,11 @@ class Shift {
     bool? isConfirmed,
     DateTime? confirmedAt,
     bool clearConfirmedAt = false,
+    String? appliedSplitGoalId,
+    double? appliedSplitGoalAmount,
+    String? appliedSplitEmergencyId,
+    double? appliedSplitEmergencyAmount,
+    bool clearAppliedSplit = false,
   }) {
     return Shift(
       dateKey: dateKey ?? this.dateKey,
@@ -199,6 +218,18 @@ class Shift {
       mood: clearMood ? null : (mood ?? this.mood),
       isConfirmed: isConfirmed ?? this.isConfirmed,
       confirmedAt: clearConfirmedAt ? null : (confirmedAt ?? this.confirmedAt),
+      appliedSplitGoalId: clearAppliedSplit
+          ? null
+          : (appliedSplitGoalId ?? this.appliedSplitGoalId),
+      appliedSplitGoalAmount: clearAppliedSplit
+          ? 0
+          : (appliedSplitGoalAmount ?? this.appliedSplitGoalAmount),
+      appliedSplitEmergencyId: clearAppliedSplit
+          ? null
+          : (appliedSplitEmergencyId ?? this.appliedSplitEmergencyId),
+      appliedSplitEmergencyAmount: clearAppliedSplit
+          ? 0
+          : (appliedSplitEmergencyAmount ?? this.appliedSplitEmergencyAmount),
     );
   }
 
@@ -215,23 +246,46 @@ class Shift {
     'mood': mood?.id,
     'is_confirmed': isConfirmed ? 1 : 0,
     'confirmed_at': confirmedAt?.toIso8601String(),
+    'split_goal_id': appliedSplitGoalId,
+    'split_goal_amount': appliedSplitGoalAmount,
+    'split_emergency_id': appliedSplitEmergencyId,
+    'split_emergency_amount': appliedSplitEmergencyAmount,
   };
 
+  static double _toNonNegFinite(dynamic raw) {
+    final v = raw is num ? raw.toDouble() : double.tryParse(raw?.toString() ?? '');
+    if (v == null || !v.isFinite || v < 0) return 0.0;
+    return v;
+  }
+
+  static bool _toBool(dynamic raw) =>
+      raw == true || raw == 1 || raw == '1' || raw == 'true';
+
   factory Shift.fromMap(Map<String, dynamic> map) {
+    final key = (map['date_key'] ?? map['dateKey'] ?? '').toString().trim();
+    if (parseDateKey(key) == null) {
+      throw FormatException('Некорректная дата смены: $key');
+    }
     final confirmedRaw = map['confirmed_at']?.toString() ?? '';
+    final sgId = map['split_goal_id']?.toString();
+    final seId = map['split_emergency_id']?.toString();
     return Shift(
-      dateKey: (map['date_key'] ?? map['dateKey'] ?? '').toString(),
+      dateKey: key,
       type: ShiftType.fromId(map['type']?.toString()),
-      income: (map['income'] as num?)?.toDouble() ?? 0.0,
-      bonus: (map['bonus'] as num?)?.toDouble() ?? 0.0,
-      overtime: (map['overtime'] as num?)?.toDouble() ?? 0.0,
-      penalty: (map['penalty'] as num?)?.toDouble() ?? 0.0,
+      income: _toNonNegFinite(map['income']),
+      bonus: _toNonNegFinite(map['bonus']),
+      overtime: _toNonNegFinite(map['overtime']),
+      penalty: _toNonNegFinite(map['penalty']),
       startTime: (map['start_time'] ?? map['startTime'] ?? '08:00').toString(),
       endTime: (map['end_time'] ?? map['endTime'] ?? '20:00').toString(),
       note: (map['note'] ?? '').toString(),
       mood: ShiftMood.fromId(map['mood']?.toString()),
-      isConfirmed: (map['is_confirmed'] ?? 0) == 1,
+      isConfirmed: _toBool(map['is_confirmed']),
       confirmedAt: confirmedRaw.isEmpty ? null : DateTime.tryParse(confirmedRaw),
+      appliedSplitGoalId: (sgId == null || sgId.isEmpty) ? null : sgId,
+      appliedSplitGoalAmount: _toNonNegFinite(map['split_goal_amount']),
+      appliedSplitEmergencyId: (seId == null || seId.isEmpty) ? null : seId,
+      appliedSplitEmergencyAmount: _toNonNegFinite(map['split_emergency_amount']),
     );
   }
 
@@ -243,13 +297,16 @@ class Shift {
   }
 
   static DateTime? parseDateKey(String key) {
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(key)) return null;
     final parts = key.split('-');
-    if (parts.length != 3) return null;
     final y = int.tryParse(parts[0]);
     final m = int.tryParse(parts[1]);
     final d = int.tryParse(parts[2]);
     if (y == null || m == null || d == null) return null;
-    return DateTime(y, m, d);
+    if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    final parsed = DateTime(y, m, d);
+    if (parsed.year != y || parsed.month != m || parsed.day != d) return null;
+    return parsed;
   }
 
   static (int, int) _parseHourMinute(String value) {

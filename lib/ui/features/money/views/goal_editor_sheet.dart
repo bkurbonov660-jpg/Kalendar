@@ -52,21 +52,22 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
   late AppCurrency _currency;
   late DateTime _deadline;
   late bool _isPrimary;
+  bool _busy = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     final g = widget.initial;
-    String numTxt(double v) => v <= 0
-        ? ''
-        : (v == v.roundToDouble() ? v.round().toString() : v.toString());
-
     _titleCtrl = TextEditingController(
       text: g?.title ?? (widget.isEmergency ? 'Подушка безопасности' : ''),
     );
-    _targetCtrl = TextEditingController(text: g != null ? numTxt(g.targetAmount) : '');
-    _savedCtrl = TextEditingController(text: g != null ? numTxt(g.savedAmount) : '');
+    _targetCtrl = TextEditingController(
+      text: g != null ? AppFormatters.editableNumber(g.targetAmount) : '',
+    );
+    _savedCtrl = TextEditingController(
+      text: g != null ? AppFormatters.editableNumber(g.savedAmount) : '',
+    );
     _shareCtrl = TextEditingController(
       text: g != null && g.sharePercent > 0 ? g.sharePercent.toString() : '',
     );
@@ -86,34 +87,45 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
 
   Future<void> _pickDeadline() async {
     final now = DateTime.now();
+    final lastDate = DateTime(now.year + 15);
+    final safeInitial = _deadline.isBefore(now)
+        ? now
+        : (_deadline.isAfter(lastDate) ? lastDate : _deadline);
     final picked = await showDatePicker(
       context: context,
-      initialDate: _deadline.isBefore(now) ? now : _deadline,
+      initialDate: safeInitial,
       firstDate: now,
-      lastDate: DateTime(now.year + 15),
+      lastDate: lastDate,
     );
-    if (picked != null) setState(() => _deadline = picked);
+    if (!mounted || picked == null) return;
+    setState(() => _deadline = picked);
   }
 
   Future<void> _save() async {
+    if (_busy) return;
     final title = _titleCtrl.text.trim();
-    final target = AppFormatters.parseAmount(_targetCtrl.text) ?? 0.0;
-    final saved = AppFormatters.parseAmount(_savedCtrl.text) ?? 0.0;
+    final target = AppFormatters.parseAmount(_targetCtrl.text);
+    final savedRaw = _savedCtrl.text.trim();
+    final saved = savedRaw.isEmpty ? 0.0 : AppFormatters.parseAmount(savedRaw);
     final share = (int.tryParse(_shareCtrl.text.trim()) ?? 0).clamp(0, 100);
 
     if (title.isEmpty) {
       setState(() => _error = 'Введите название цели.');
       return;
     }
-    if (target <= 0) {
+    if (target == null || target <= 0) {
       setState(() => _error = 'Укажите сумму больше нуля.');
+      return;
+    }
+    if (saved == null) {
+      setState(() => _error = 'Некорректная накопленная сумма.');
       return;
     }
 
     final goal = FinancialGoal(
       id: widget.initial?.id ??
           (widget.isEmergency
-              ? 'emergency_${DateTime.now().millisecondsSinceEpoch}'
+              ? AppController.emergencyFundId
               : 'goal_${DateTime.now().millisecondsSinceEpoch}'),
       title: title,
       targetAmount: target,
@@ -126,18 +138,37 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
       createdAt: widget.initial?.createdAt ?? DateTime.now(),
     );
 
-    if (widget.isEmergency) {
-      await widget.controller.updateSettings(
-        widget.controller.settings.copyWith(emergencyUseCustomTarget: true),
-      );
+    setState(() => _busy = true);
+    try {
+      if (widget.isEmergency) {
+        await widget.controller.updateSettings(
+          widget.controller.settings.copyWith(emergencyUseCustomTarget: true),
+        );
+      }
+      await widget.controller.saveGoal(goal);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    await widget.controller.saveGoal(goal);
-    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _delete() async {
+    if (_busy || widget.initial == null) return;
+    setState(() => _busy = true);
+    try {
+      await widget.controller.deleteGoal(widget.initial!.id);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final currencyChanged =
+        widget.initial != null && widget.initial!.currency != _currency;
+
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -163,10 +194,7 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                 if (widget.initial != null)
                   IconButton(
                     tooltip: 'Удалить',
-                    onPressed: () async {
-                      await widget.controller.deleteGoal(widget.initial!.id);
-                      if (context.mounted) Navigator.of(context).pop();
-                    },
+                    onPressed: _busy ? null : _delete,
                     icon: Icon(Icons.delete_outline_rounded, color: c.danger),
                   ),
               ],
@@ -178,6 +206,9 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                 labelText: 'Название',
                 hintText: 'Телефон, поездка, ремонт...',
               ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
             ),
             const SizedBox(height: 10),
             Row(
@@ -192,16 +223,29 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                     decoration: InputDecoration(
                       labelText: 'Нужно накопить (${_currency.symbol})',
                     ),
+                    onChanged: (_) {
+                      if (_error != null) setState(() => _error = null);
+                    },
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: DropdownButtonFormField<AppCurrency>(
+                    isExpanded: true,
                     initialValue: _currency,
-                    decoration: const InputDecoration(labelText: 'Валюта'),
+                    decoration: const InputDecoration(
+                      labelText: 'Валюта',
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 14,
+                      ),
+                    ),
                     items: [
                       for (final cur in AppCurrency.values)
-                        DropdownMenuItem(value: cur, child: Text(cur.code)),
+                        DropdownMenuItem(
+                          value: cur,
+                          child: Text(cur.code, overflow: TextOverflow.ellipsis),
+                        ),
                     ],
                     onChanged: (v) {
                       if (v != null) setState(() => _currency = v);
@@ -210,6 +254,13 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                 ),
               ],
             ),
+            if (currencyChanged) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Числа не пересчитываются автоматически — проверьте суммы в ${_currency.code}.',
+                style: TextStyle(fontSize: 12, color: c.gold),
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               children: [
@@ -291,7 +342,7 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
             ],
             const SizedBox(height: 14),
             FilledButton(
-              onPressed: _save,
+              onPressed: _busy ? null : _save,
               child: const Text('Сохранить цель'),
             ),
           ],
@@ -307,11 +358,6 @@ Future<void> showDepositSheet(
   required FinancialGoal goal,
   double? prefillAmount,
 }) {
-  final textCtrl = TextEditingController(
-    text: prefillAmount != null && prefillAmount > 0
-        ? prefillAmount.round().toString()
-        : '',
-  );
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -321,44 +367,107 @@ Future<void> showDepositSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (ctx) => Padding(
+    builder: (ctx) => _DepositSheetBody(
+      controller: controller,
+      goal: goal,
+      prefillAmount: prefillAmount,
+    ),
+  );
+}
+
+class _DepositSheetBody extends StatefulWidget {
+  const _DepositSheetBody({
+    required this.controller,
+    required this.goal,
+    this.prefillAmount,
+  });
+
+  final AppController controller;
+  final FinancialGoal goal;
+  final double? prefillAmount;
+
+  @override
+  State<_DepositSheetBody> createState() => _DepositSheetBodyState();
+}
+
+class _DepositSheetBodyState extends State<_DepositSheetBody> {
+  late final TextEditingController _textCtrl;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final pre = widget.prefillAmount;
+    _textCtrl = TextEditingController(
+      text: pre != null && pre.isFinite && pre > 0
+          ? AppFormatters.editableNumber(pre)
+          : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final amt = AppFormatters.parseAmount(_textCtrl.text);
+    if (amt == null || amt <= 0) {
+      setState(() => _error = 'Введите сумму больше 0.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.controller.addDepositToGoal(widget.goal, amt);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
         4,
         20,
-        sheetBottomPadding(ctx, min: 20),
+        sheetBottomPadding(context, min: 20),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Пополнить «${goal.title}»',
-            style: Theme.of(ctx).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: textCtrl,
-            autofocus: true,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              labelText: 'Сумма (${goal.currency.symbol})',
-              hintText: 'Например, 5000',
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Пополнить «${widget.goal.title}»',
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-          ),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: () async {
-              final amt = AppFormatters.parseAmount(textCtrl.text) ?? 0.0;
-              if (amt > 0) {
-                await controller.addDepositToGoal(goal, amt);
-              }
-              if (ctx.mounted) Navigator.of(ctx).pop();
-            },
-            child: const Text('Добавить'),
-          ),
-        ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _textCtrl,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Сумма (${widget.goal.currency.symbol})',
+                hintText: 'Например, 5000',
+                errorText: _error,
+              ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _busy ? null : _submit,
+              child: const Text('Добавить'),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

@@ -13,7 +13,7 @@ import 'encryption_service.dart';
 
 /// Encrypted local-only SQLite database storing shifts, goals, expenses,
 /// templates, and settings inside `encrypted_store` with AES-256-GCM payloads
-/// and HMAC-SHA256 opaque keys (zero plaintext personal data in the .db file).
+/// bound via AAD to opaque HMAC-SHA256 keys (zero plaintext personal data in the .db file).
 class LocalDatabaseService {
   LocalDatabaseService({
     this.inMemory = false,
@@ -28,40 +28,88 @@ class LocalDatabaseService {
   static const _bucketSettings = 'k';
   static const _settingsDocId = 'app_settings_v1';
 
+  static const _maxShiftsImport = 20000;
+  static const _maxItemsImport = 2000;
+
   final bool inMemory;
   final String? customPath;
   final EncryptionService encryption;
 
   Database? _db;
+  Future<Database>? _openFuture;
+  bool _needsVacuumAfterUpgrade = false;
+  int lastDecryptionErrors = 0;
 
-  Future<Database> get database async {
-    if (_db != null) return _db!;
-    await encryption.initialize();
-    _db = await _open();
-    return _db!;
+  Future<Database> get database {
+    if (_db != null) return Future.value(_db!);
+    return _openFuture ??= _open().then((db) {
+      _db = db;
+      return db;
+    }).catchError((Object e, StackTrace st) {
+      _openFuture = null;
+      Error.throwWithStackTrace(e, st);
+    });
   }
 
   Future<Database> _open() async {
     final dbPath = inMemory
         ? inMemoryDatabasePath
         : (customPath ?? p.join(await getDatabasesPath(), 'ritm_v1.db'));
-    return openDatabase(
+    var openedEncryptedCount = 0;
+    final db = await openDatabase(
       dbPath,
-      version: 3,
+      version: 4,
+      onConfigure: (db) async {
+        // Ensure freed SQLite pages are overwritten with zeroes immediately.
+        await db.execute('PRAGMA secure_delete = ON');
+      },
       onCreate: (db, _) async {
         await _createEncryptedSchema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         await _createEncryptedSchema(db);
+        await _ensureExchangeRatesColumns(db);
         if (oldVersion < 3) {
-          await _migrateLegacyPlaintextTables(db);
+          // Defer encryption migration until key check passes in onOpen/post-open?
+          // If key already exists we migrate atomically; flag vacuum outside txn!
+          await encryption.initialize();
+          final migrated = await _migrateLegacyPlaintextTables(db);
+          if (migrated) _needsVacuumAfterUpgrade = true;
         }
       },
       onOpen: (db) async {
         await _createEncryptedSchema(db);
-        await _migrateLegacyPlaintextTables(db);
+        await _ensureExchangeRatesColumns(db);
+        final rows = await db.rawQuery(
+          'SELECT COUNT(*) AS cnt FROM encrypted_store',
+        );
+        openedEncryptedCount = (rows.first['cnt'] as num?)?.toInt() ?? 0;
       },
     );
+
+    // Refuse silently generating a brand-new key if encrypted rows already exist!
+    await encryption.initialize(
+      refuseKeyRegenIfMissing: openedEncryptedCount > 0,
+    );
+
+    // Run any remaining legacy plaintext migration outside onUpgrade inside a transaction.
+    final migratedInOpen = await db.transaction(
+      (txn) => _migrateLegacyPlaintextTables(txn),
+    );
+    if ((_needsVacuumAfterUpgrade || migratedInOpen) && !inMemory) {
+      _needsVacuumAfterUpgrade = false;
+      await _vacuumAndCheckpoint(db);
+    }
+    return db;
+  }
+
+  Future<void> _vacuumAndCheckpoint(Database db) async {
+    await db.execute('VACUUM');
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {
+      // Journal mode may be DELETE rather than WAL.
+    }
   }
 
   Future<void> _createEncryptedSchema(Database db) async {
@@ -79,99 +127,104 @@ class LocalDatabaseService {
         code TEXT PRIMARY KEY,
         rub_per_unit REAL NOT NULL,
         updated_at TEXT NOT NULL,
-        source TEXT NOT NULL
+        source TEXT NOT NULL,
+        is_manual INTEGER NOT NULL DEFAULT 0
       )
     ''');
   }
 
-  /// Automatically encrypts any legacy v1/v2 plaintext rows into `encrypted_store`
-  /// and wipes the old plaintext tables so zero readable user data remains on disk.
-  Future<void> _migrateLegacyPlaintextTables(Database db) async {
-    final tables = await db.rawQuery(
+  Future<void> _ensureExchangeRatesColumns(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(exchange_rates)');
+    final names = cols.map((r) => r['name'].toString()).toSet();
+    if (!names.contains('is_manual')) {
+      await db.execute(
+        'ALTER TABLE exchange_rates ADD COLUMN is_manual INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+  }
+
+  /// Encrypts legacy v1/v2 plaintext rows into `encrypted_store` and drops the old tables.
+  /// Returns `true` if any legacy table was found and removed (caller must VACUUM outside txn).
+  Future<bool> _migrateLegacyPlaintextTables(DatabaseExecutor executor) async {
+    final tables = await executor.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table'",
     );
     final existing = tables.map((r) => r['name'].toString()).toSet();
     var migratedAny = false;
 
     if (existing.contains('shifts')) {
-      final rows = await db.query('shifts');
-      if (rows.isNotEmpty) {
-        for (final row in rows) {
+      final rows = await executor.query('shifts');
+      for (final row in rows) {
+        try {
           final s = Shift.fromMap(row);
-          if (s.dateKey.isNotEmpty) {
-            await _putEncrypted(db, _bucketShifts, s.dateKey, s.toMap());
-            migratedAny = true;
-          }
+          await _putEncrypted(executor, _bucketShifts, s.dateKey, s.toMap());
+        } catch (_) {
+          // Skip unparseable legacy row without aborting migration.
         }
-        await db.delete('shifts');
       }
-      await db.execute('DROP TABLE IF EXISTS shifts');
+      await executor.delete('shifts');
+      await executor.execute('DROP TABLE IF EXISTS shifts');
       migratedAny = true;
     }
 
     if (existing.contains('goals')) {
-      final rows = await db.query('goals');
-      if (rows.isNotEmpty) {
-        for (final row in rows) {
+      final rows = await executor.query('goals');
+      for (final row in rows) {
+        try {
           final g = FinancialGoal.fromMap(row);
-          await _putEncrypted(db, _bucketGoals, g.id, g.toMap());
-          migratedAny = true;
-        }
-        await db.delete('goals');
+          await _putEncrypted(executor, _bucketGoals, g.id, g.toMap());
+        } catch (_) {}
       }
-      await db.execute('DROP TABLE IF EXISTS goals');
+      await executor.delete('goals');
+      await executor.execute('DROP TABLE IF EXISTS goals');
       migratedAny = true;
     }
 
     if (existing.contains('expenses')) {
-      final rows = await db.query('expenses');
-      if (rows.isNotEmpty) {
-        for (final row in rows) {
+      final rows = await executor.query('expenses');
+      for (final row in rows) {
+        try {
           final e = ExpenseItem.fromMap(row);
-          await _putEncrypted(db, _bucketExpenses, e.id, e.toMap());
-          migratedAny = true;
-        }
-        await db.delete('expenses');
+          await _putEncrypted(executor, _bucketExpenses, e.id, e.toMap());
+        } catch (_) {}
       }
-      await db.execute('DROP TABLE IF EXISTS expenses');
+      await executor.delete('expenses');
+      await executor.execute('DROP TABLE IF EXISTS expenses');
       migratedAny = true;
     }
 
     if (existing.contains('templates')) {
-      final rows = await db.query('templates');
-      if (rows.isNotEmpty) {
-        for (final row in rows) {
+      final rows = await executor.query('templates');
+      for (final row in rows) {
+        try {
           final t = ShiftTemplate.fromMap(row);
-          await _putEncrypted(db, _bucketTemplates, t.id, t.toMap());
-          migratedAny = true;
-        }
-        await db.delete('templates');
+          await _putEncrypted(executor, _bucketTemplates, t.id, t.toMap());
+        } catch (_) {}
       }
-      await db.execute('DROP TABLE IF EXISTS templates');
+      await executor.delete('templates');
+      await executor.execute('DROP TABLE IF EXISTS templates');
       migratedAny = true;
     }
 
     if (existing.contains('settings')) {
-      final rows = await db.query('settings');
+      final rows = await executor.query('settings');
       if (rows.isNotEmpty) {
         final kv = <String, String>{};
         for (final row in rows) {
-          kv[row['key'].toString()] = row['value'].toString();
+          final k = row['key']?.toString() ?? '';
+          final v = row['value'];
+          if (AppSettings.knownKeys.contains(k) && v != null) {
+            kv[k] = v.toString();
+          }
         }
-        await _putEncrypted(db, _bucketSettings, _settingsDocId, kv);
-        await db.delete('settings');
-        migratedAny = true;
+        await _putEncrypted(executor, _bucketSettings, _settingsDocId, kv);
       }
-      await db.execute('DROP TABLE IF EXISTS settings');
+      await executor.delete('settings');
+      await executor.execute('DROP TABLE IF EXISTS settings');
       migratedAny = true;
     }
 
-    if (migratedAny && !inMemory) {
-      // Rewrite database pages so deleted plaintext remnants are purged.
-      try {
-        await db.execute('VACUUM');
-      } catch (_) {}
-    }
+    return migratedAny;
   }
 
   Future<void> _putEncrypted(
@@ -181,7 +234,7 @@ class LocalDatabaseService {
     Map<String, dynamic> map,
   ) async {
     final key = await encryption.opaqueKey(bucket, logicalId);
-    final payload = await encryption.encryptJson(map);
+    final payload = await encryption.encryptJson(map, aad: '$bucket:$key');
     await executor.insert(
       'encrypted_store',
       {'bucket': bucket, 'id': key, 'payload': payload},
@@ -195,19 +248,21 @@ class LocalDatabaseService {
   ) async {
     final rows = await executor.query(
       'encrypted_store',
-      columns: ['payload'],
+      columns: ['id', 'payload'],
       where: 'bucket = ?',
       whereArgs: [bucket],
     );
     final out = <Map<String, dynamic>>[];
     for (final row in rows) {
+      final opaqueId = row['id'].toString();
       try {
         final decrypted = await encryption.decryptJson(
           row['payload'].toString(),
+          aad: '$bucket:$opaqueId',
         );
         out.add(decrypted);
       } catch (_) {
-        // Ignore tampered/corrupt rows instead of crashing startup.
+        lastDecryptionErrors++;
       }
     }
     return out;
@@ -230,11 +285,16 @@ class LocalDatabaseService {
 
   Future<Map<String, Shift>> loadShifts() async {
     final db = await database;
+    lastDecryptionErrors = 0;
     final maps = await _loadBucket(db, _bucketShifts);
     final out = <String, Shift>{};
     for (final m in maps) {
-      final s = Shift.fromMap(m);
-      if (s.dateKey.isNotEmpty) out[s.dateKey] = s;
+      try {
+        final s = Shift.fromMap(m);
+        out[s.dateKey] = s;
+      } catch (_) {
+        lastDecryptionErrors++;
+      }
     }
     return out;
   }
@@ -249,9 +309,13 @@ class LocalDatabaseService {
     final db = await database;
     final items = <(String, String)>[];
     for (final s in shifts) {
+      final key = await encryption.opaqueKey(_bucketShifts, s.dateKey);
       items.add((
-        await encryption.opaqueKey(_bucketShifts, s.dateKey),
-        await encryption.encryptJson(s.toMap()),
+        key,
+        await encryption.encryptJson(
+          s.toMap(),
+          aad: '$_bucketShifts:$key',
+        ),
       ));
     }
     final batch = db.batch();
@@ -292,8 +356,15 @@ class LocalDatabaseService {
   Future<List<FinancialGoal>> loadGoals() async {
     final db = await database;
     final maps = await _loadBucket(db, _bucketGoals);
-    final list = maps.map(FinancialGoal.fromMap).toList()
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final list = <FinancialGoal>[];
+    for (final m in maps) {
+      try {
+        list.add(FinancialGoal.fromMap(m));
+      } catch (_) {
+        lastDecryptionErrors++;
+      }
+    }
+    list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     return list;
   }
 
@@ -312,8 +383,15 @@ class LocalDatabaseService {
   Future<List<ExpenseItem>> loadExpenses() async {
     final db = await database;
     final maps = await _loadBucket(db, _bucketExpenses);
-    final list = maps.map(ExpenseItem.fromMap).toList()
-      ..sort((a, b) => b.date.compareTo(a.date));
+    final list = <ExpenseItem>[];
+    for (final m in maps) {
+      try {
+        list.add(ExpenseItem.fromMap(m));
+      } catch (_) {
+        lastDecryptionErrors++;
+      }
+    }
+    list.sort((a, b) => b.date.compareTo(a.date));
     return list;
   }
 
@@ -333,7 +411,15 @@ class LocalDatabaseService {
     final db = await database;
     final maps = await _loadBucket(db, _bucketTemplates);
     if (maps.isEmpty) return ShiftTemplate.defaults();
-    return maps.map(ShiftTemplate.fromMap).toList();
+    final list = <ShiftTemplate>[];
+    for (final m in maps) {
+      try {
+        list.add(ShiftTemplate.fromMap(m));
+      } catch (_) {
+        lastDecryptionErrors++;
+      }
+    }
+    return list.isEmpty ? ShiftTemplate.defaults() : list;
   }
 
   Future<void> upsertTemplate(ShiftTemplate tpl) async {
@@ -360,11 +446,19 @@ class LocalDatabaseService {
     );
     if (rows.isEmpty) return const AppSettings();
     try {
-      final map = await encryption.decryptJson(rows.first['payload'].toString());
-      return AppSettings.fromKeyValueMap(
-        map.map((k, v) => MapEntry(k, v.toString())),
+      final map = await encryption.decryptJson(
+        rows.first['payload'].toString(),
+        aad: '$_bucketSettings:$key',
       );
+      final normalized = <String, String>{};
+      map.forEach((k, v) {
+        if (AppSettings.knownKeys.contains(k) && v != null) {
+          normalized[k] = v.toString();
+        }
+      });
+      return AppSettings.fromKeyValueMap(normalized);
     } catch (_) {
+      lastDecryptionErrors++;
       return const AppSettings();
     }
   }
@@ -383,28 +477,49 @@ class LocalDatabaseService {
 
   Future<ExchangeRateSnapshot> loadExchangeRates() async {
     final db = await database;
-    final rows = await db.query('exchange_rates');
+    final rows = await db.query('exchange_rates', orderBy: 'code ASC');
     if (rows.isEmpty) return ExchangeRateSnapshot.fallback();
 
     final map = AppCurrency.defaultRates();
-    DateTime updatedAt = DateTime(2026, 12, 26);
+    final manual = <AppCurrency>{};
+    DateTime? latestUpdated;
     String source = 'Кэш SQLite';
+    var validCount = 0;
 
     for (final row in rows) {
-      final cur = AppCurrency.fromCode(row['code']?.toString());
+      final cur = AppCurrency.tryFromCode(row['code']?.toString());
+      if (cur == null) continue;
+      if (cur == AppCurrency.rub) {
+        map[AppCurrency.rub] = 1.0;
+        continue;
+      }
       final rate = (row['rub_per_unit'] as num?)?.toDouble();
-      if (rate != null && rate > 0) map[cur] = rate;
+      if (rate != null && rate.isFinite && rate > 0) {
+        map[cur] = rate;
+        validCount++;
+      }
+      if ((row['is_manual'] as num?)?.toInt() == 1) {
+        manual.add(cur);
+      }
       final dt = DateTime.tryParse(row['updated_at']?.toString() ?? '');
-      if (dt != null) updatedAt = dt;
+      if (dt != null && (latestUpdated == null || dt.isAfter(latestUpdated))) {
+        latestUpdated = dt;
+      }
       final src = row['source']?.toString();
       if (src != null && src.isNotEmpty) source = src;
     }
 
+    if (validCount == 0 || latestUpdated == null) {
+      return ExchangeRateSnapshot.fallback();
+    }
+
+    map[AppCurrency.rub] = 1.0;
     return ExchangeRateSnapshot(
       rubPerUnit: map,
-      updatedAt: updatedAt,
+      updatedAt: latestUpdated,
       source: source,
       isFallback: false,
+      manualCurrencies: manual,
     );
   }
 
@@ -413,13 +528,17 @@ class LocalDatabaseService {
     final batch = db.batch();
     final updatedIso = snapshot.updatedAt.toIso8601String();
     snapshot.rubPerUnit.forEach((cur, rate) {
+      final safeRate = cur == AppCurrency.rub
+          ? 1.0
+          : (rate.isFinite && rate > 0 ? rate : cur.defaultRubPerUnit);
       batch.insert(
         'exchange_rates',
         {
           'code': cur.code,
-          'rub_per_unit': rate,
+          'rub_per_unit': safeRate,
           'updated_at': updatedIso,
           'source': snapshot.source,
+          'is_manual': snapshot.manualCurrencies.contains(cur) ? 1 : 0,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -427,9 +546,17 @@ class LocalDatabaseService {
     await batch.commit(noResult: true);
   }
 
-  // ---- Backup Export / Import (supports AES-256-GCM password encryption) ----
+  // ---- Backup Export / Import (AES-256-GCM password encryption) ----
 
-  Future<String> exportBackupJson({String? password}) async {
+  Future<String> exportBackupJson({
+    String? password,
+    bool allowPlaintext = false,
+  }) async {
+    if (!allowPlaintext && (password == null || password.isEmpty)) {
+      throw ArgumentError(
+        'Для экспорта резервной копии необходимо задать пароль.',
+      );
+    }
     final shifts = await loadShifts();
     final goals = await loadGoals();
     final expenses = await loadExpenses();
@@ -446,7 +573,7 @@ class LocalDatabaseService {
       'templates': templates.map((t) => t.toMap()).toList(),
     };
     final plain = const JsonEncoder.withIndent('  ').convert(payload);
-    if (password != null && password.trim().isNotEmpty) {
+    if (password != null && password.isNotEmpty) {
       return encryption.encryptBackup(plain, password);
     }
     return plain;
@@ -462,86 +589,174 @@ class LocalDatabaseService {
     final plainJson = await encryption.decryptBackup(
       rawPayload,
       password: password,
+      allowPlaintext: true,
     );
     final decoded = jsonDecode(plainJson);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Неверный формат резервной копии JSON.');
     }
 
+    // Strict schema check before any destructive write!
+    if (decoded['app'] != 'ritm') {
+      throw const FormatException(
+        'Этот файл не является резервной копией Ritm (отсутствует app: "ritm").',
+      );
+    }
+    final version = decoded['version'];
+    if (version is! int || version != 1) {
+      throw const FormatException(
+        'Неподдерживаемая версия резервной копии.',
+      );
+    }
+    final hasAnySection =
+        decoded.containsKey('shifts') ||
+        decoded.containsKey('goals') ||
+        decoded.containsKey('expenses') ||
+        decoded.containsKey('templates') ||
+        decoded.containsKey('settings');
+    if (!hasAnySection) {
+      throw const FormatException('Резервная копия не содержит разделов данных.');
+    }
+
     final db = await database;
-    var sCount = 0;
-    var gCount = 0;
-    var eCount = 0;
 
-    // Pre-encrypt everything before replacing DB inside a single transaction.
-    final shiftEntries = <(String, String)>[];
-    if (decoded['shifts'] is List) {
-      for (final item in decoded['shifts'] as List) {
-        if (item is Map) {
-          final shift = Shift.fromMap(Map<String, dynamic>.from(item));
-          if (shift.dateKey.isNotEmpty) {
-            shiftEntries.add((
-              await encryption.opaqueKey(_bucketShifts, shift.dateKey),
-              await encryption.encryptJson(shift.toMap()),
-            ));
-            sCount++;
-          }
+    // Pre-validate & deduplicate everything before replacing DB.
+    final shiftMap = <String, Shift>{};
+    if (decoded['shifts'] != null) {
+      if (decoded['shifts'] is! List) {
+        throw const FormatException('Некорректный раздел shifts.');
+      }
+      final list = decoded['shifts'] as List;
+      if (list.length > _maxShiftsImport) {
+        throw const FormatException('Слишком много смен в резервной копии.');
+      }
+      for (final item in list) {
+        if (item is! Map) {
+          throw const FormatException('Некорректная запись смены.');
         }
+        final s = Shift.fromMap(Map<String, dynamic>.from(item));
+        shiftMap[s.dateKey] = s;
       }
     }
 
-    final goalEntries = <(String, String)>[];
-    if (decoded['goals'] is List) {
-      for (final item in decoded['goals'] as List) {
-        if (item is Map) {
-          final goal = FinancialGoal.fromMap(Map<String, dynamic>.from(item));
-          goalEntries.add((
-            await encryption.opaqueKey(_bucketGoals, goal.id),
-            await encryption.encryptJson(goal.toMap()),
-          ));
-          gCount++;
+    final goalMap = <String, FinancialGoal>{};
+    if (decoded['goals'] != null) {
+      if (decoded['goals'] is! List) {
+        throw const FormatException('Некорректный раздел goals.');
+      }
+      final list = decoded['goals'] as List;
+      if (list.length > _maxItemsImport) {
+        throw const FormatException('Слишком много целей в резервной копии.');
+      }
+      for (final item in list) {
+        if (item is! Map) {
+          throw const FormatException('Некорректная запись цели.');
         }
+        final g = FinancialGoal.fromMap(Map<String, dynamic>.from(item));
+        goalMap[g.id] = g;
       }
     }
 
-    final expenseEntries = <(String, String)>[];
-    if (decoded['expenses'] is List) {
-      for (final item in decoded['expenses'] as List) {
-        if (item is Map) {
-          final exp = ExpenseItem.fromMap(Map<String, dynamic>.from(item));
-          expenseEntries.add((
-            await encryption.opaqueKey(_bucketExpenses, exp.id),
-            await encryption.encryptJson(exp.toMap()),
-          ));
-          eCount++;
+    final expenseMap = <String, ExpenseItem>{};
+    if (decoded['expenses'] != null) {
+      if (decoded['expenses'] is! List) {
+        throw const FormatException('Некорректный раздел expenses.');
+      }
+      final list = decoded['expenses'] as List;
+      if (list.length > _maxItemsImport) {
+        throw const FormatException('Слишком много расходов в резервной копии.');
+      }
+      for (final item in list) {
+        if (item is! Map) {
+          throw const FormatException('Некорректная запись расхода.');
         }
+        final e = ExpenseItem.fromMap(Map<String, dynamic>.from(item));
+        expenseMap[e.id] = e;
       }
     }
 
-    final tplEntries = <(String, String)>[];
-    if (decoded['templates'] is List) {
-      for (final item in decoded['templates'] as List) {
-        if (item is Map) {
-          final tpl = ShiftTemplate.fromMap(Map<String, dynamic>.from(item));
-          tplEntries.add((
-            await encryption.opaqueKey(_bucketTemplates, tpl.id),
-            await encryption.encryptJson(tpl.toMap()),
-          ));
+    final tplMap = <String, ShiftTemplate>{};
+    if (decoded['templates'] != null) {
+      if (decoded['templates'] is! List) {
+        throw const FormatException('Некорректный раздел templates.');
+      }
+      final list = decoded['templates'] as List;
+      if (list.length > _maxItemsImport) {
+        throw const FormatException('Слишком много шаблонов в резервной копии.');
+      }
+      for (final item in list) {
+        if (item is! Map) {
+          throw const FormatException('Некорректная запись шаблона.');
         }
+        final t = ShiftTemplate.fromMap(Map<String, dynamic>.from(item));
+        tplMap[t.id] = t;
       }
     }
 
     String? settingsId;
     String? settingsPayload;
-    if (decoded['settings'] is Map) {
+    if (decoded['settings'] != null) {
+      if (decoded['settings'] is! Map) {
+        throw const FormatException('Некорректный раздел settings.');
+      }
       final rawSettings = Map<String, dynamic>.from(decoded['settings'] as Map);
-      final normalized = rawSettings.map((k, v) => MapEntry(k, v.toString()));
+      final normalized = <String, String>{};
+      rawSettings.forEach((k, v) {
+        if (AppSettings.knownKeys.contains(k) && v != null) {
+          normalized[k] = v.toString();
+        }
+      });
       settingsId = await encryption.opaqueKey(_bucketSettings, _settingsDocId);
-      settingsPayload = await encryption.encryptJson(normalized);
+      settingsPayload = await encryption.encryptJson(
+        normalized,
+        aad: '$_bucketSettings:$settingsId',
+      );
+    }
+
+    // Pre-encrypt all records before modifying SQLite.
+    final shiftEntries = <(String, String)>[];
+    for (final s in shiftMap.values) {
+      final key = await encryption.opaqueKey(_bucketShifts, s.dateKey);
+      shiftEntries.add((
+        key,
+        await encryption.encryptJson(s.toMap(), aad: '$_bucketShifts:$key'),
+      ));
+    }
+    final goalEntries = <(String, String)>[];
+    for (final g in goalMap.values) {
+      final key = await encryption.opaqueKey(_bucketGoals, g.id);
+      goalEntries.add((
+        key,
+        await encryption.encryptJson(g.toMap(), aad: '$_bucketGoals:$key'),
+      ));
+    }
+    final expenseEntries = <(String, String)>[];
+    for (final e in expenseMap.values) {
+      final key = await encryption.opaqueKey(_bucketExpenses, e.id);
+      expenseEntries.add((
+        key,
+        await encryption.encryptJson(e.toMap(), aad: '$_bucketExpenses:$key'),
+      ));
+    }
+    final tplEntries = <(String, String)>[];
+    for (final t in tplMap.values) {
+      final key = await encryption.opaqueKey(_bucketTemplates, t.id);
+      tplEntries.add((
+        key,
+        await encryption.encryptJson(t.toMap(), aad: '$_bucketTemplates:$key'),
+      ));
     }
 
     await db.transaction((txn) async {
-      await txn.delete('encrypted_store');
+      if (settingsPayload != null) {
+        await txn.delete('encrypted_store');
+      } else {
+        await txn.delete(
+          'encrypted_store',
+          where: 'bucket != ?',
+          whereArgs: [_bucketSettings],
+        );
+      }
       for (final e in shiftEntries) {
         await txn.insert(
           'encrypted_store',
@@ -573,27 +788,49 @@ class LocalDatabaseService {
       if (settingsId != null && settingsPayload != null) {
         await txn.insert(
           'encrypted_store',
-          {'bucket': _bucketSettings, 'id': settingsId, 'payload': settingsPayload},
+          {
+            'bucket': _bucketSettings,
+            'id': settingsId,
+            'payload': settingsPayload,
+          },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
     });
 
-    return (shifts: sCount, goals: gCount, expenses: eCount);
+    if (!inMemory) {
+      await _vacuumAndCheckpoint(db);
+    }
+
+    return (
+      shifts: shiftMap.length,
+      goals: goalMap.length,
+      expenses: expenseMap.length,
+    );
   }
 
   Future<void> clearAllData() async {
     final db = await database;
-    await db.delete('encrypted_store');
+    await db.transaction((txn) async {
+      await txn.delete('encrypted_store');
+      await txn.delete('exchange_rates');
+    });
     if (!inMemory) {
-      try {
-        await db.execute('VACUUM');
-      } catch (_) {}
+      await _vacuumAndCheckpoint(db);
     }
   }
 
   Future<void> close() async {
-    await _db?.close();
+    final pending = _openFuture;
+    _openFuture = null;
+    if (pending != null) {
+      try {
+        final db = await pending;
+        await db.close();
+      } catch (_) {}
+    } else {
+      await _db?.close();
+    }
     _db = null;
   }
 }

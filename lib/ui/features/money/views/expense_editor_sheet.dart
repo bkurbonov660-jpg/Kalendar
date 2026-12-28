@@ -50,6 +50,7 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
   late AppCurrency _currency;
   late ExpenseCategory _category;
   late bool _isRecurring;
+  bool _busy = false;
   String? _error;
 
   @override
@@ -58,11 +59,7 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
     final e = widget.initial;
     _titleCtrl = TextEditingController(text: e?.title ?? '');
     _amountCtrl = TextEditingController(
-      text: e != null
-          ? (e.amount == e.amount.roundToDouble()
-                ? e.amount.round().toString()
-                : e.amount.toString())
-          : '',
+      text: e != null ? AppFormatters.editableNumber(e.amount) : '',
     );
     _currency = e?.currency ?? widget.controller.settings.primaryCurrency;
     _category = e?.category ?? ExpenseCategory.food;
@@ -77,13 +74,14 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
   }
 
   Future<void> _save() async {
+    if (_busy) return;
     final title = _titleCtrl.text.trim();
-    final amount = AppFormatters.parseAmount(_amountCtrl.text) ?? 0.0;
+    final amount = AppFormatters.parseAmount(_amountCtrl.text);
     if (title.isEmpty) {
       setState(() => _error = 'Введите название расхода.');
       return;
     }
-    if (amount <= 0) {
+    if (amount == null || amount <= 0) {
       setState(() => _error = 'Укажите сумму больше нуля.');
       return;
     }
@@ -98,13 +96,32 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
       date: widget.initial?.date ?? DateTime.now(),
       isPaid: widget.initial?.isPaid ?? false,
     );
-    await widget.controller.saveExpense(item);
-    if (mounted) Navigator.of(context).pop();
+    setState(() => _busy = true);
+    try {
+      await widget.controller.saveExpense(item);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _delete() async {
+    if (_busy || widget.initial == null) return;
+    setState(() => _busy = true);
+    try {
+      await widget.controller.deleteExpense(widget.initial!.id);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final currencyChanged =
+        widget.initial != null && widget.initial!.currency != _currency;
+
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -128,10 +145,7 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
                 if (widget.initial != null)
                   IconButton(
                     tooltip: 'Удалить',
-                    onPressed: () async {
-                      await widget.controller.deleteExpense(widget.initial!.id);
-                      if (context.mounted) Navigator.of(context).pop();
-                    },
+                    onPressed: _busy ? null : _delete,
                     icon: Icon(Icons.delete_outline_rounded, color: c.danger),
                   ),
               ],
@@ -169,6 +183,9 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
                 labelText: 'Название',
                 hintText: 'Аренда, продукты, дорога...',
               ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
             ),
             const SizedBox(height: 10),
             Row(
@@ -183,16 +200,29 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
                     decoration: InputDecoration(
                       labelText: 'Сумма (${_currency.symbol})',
                     ),
+                    onChanged: (_) {
+                      if (_error != null) setState(() => _error = null);
+                    },
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: DropdownButtonFormField<AppCurrency>(
+                    isExpanded: true,
                     initialValue: _currency,
-                    decoration: const InputDecoration(labelText: 'Валюта'),
+                    decoration: const InputDecoration(
+                      labelText: 'Валюта',
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 14,
+                      ),
+                    ),
                     items: [
                       for (final cur in AppCurrency.values)
-                        DropdownMenuItem(value: cur, child: Text(cur.code)),
+                        DropdownMenuItem(
+                          value: cur,
+                          child: Text(cur.code, overflow: TextOverflow.ellipsis),
+                        ),
                     ],
                     onChanged: (v) {
                       if (v != null) setState(() => _currency = v);
@@ -201,6 +231,13 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
                 ),
               ],
             ),
+            if (currencyChanged) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Сумма не пересчитывается автоматически — проверьте число в ${_currency.code}.',
+                style: TextStyle(fontSize: 12, color: c.gold),
+              ),
+            ],
             const SizedBox(height: 12),
             Text('Категория', style: Theme.of(context).textTheme.labelMedium),
             const SizedBox(height: 8),
@@ -226,7 +263,7 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
             ],
             const SizedBox(height: 18),
             FilledButton(
-              onPressed: _save,
+              onPressed: _busy ? null : _save,
               child: const Text('Сохранить расход'),
             ),
           ],

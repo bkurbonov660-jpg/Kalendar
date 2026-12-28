@@ -7,13 +7,19 @@ import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
 import 'close_shift_sheet.dart';
 
-Future<void> showShiftEditorSheet(
+class _CloseShiftRequest {
+  const _CloseShiftRequest(this.shift);
+  final Shift shift;
+}
+
+/// Returns `true` if the shift(s) were modified (saved, deleted, reopened, or closed).
+Future<bool> showShiftEditorSheet(
   BuildContext context, {
   required AppController controller,
   required List<String> dateKeys,
   Shift? initialShift,
-}) {
-  return showModalBottomSheet<void>(
+}) async {
+  final result = await showModalBottomSheet<Object?>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -28,6 +34,14 @@ Future<void> showShiftEditorSheet(
       initialShift: initialShift,
     ),
   );
+  if (result is _CloseShiftRequest && context.mounted) {
+    return showCloseShiftSheet(
+      context,
+      controller: controller,
+      shift: result.shift,
+    );
+  }
+  return result == true;
 }
 
 class _ShiftEditorSheetBody extends StatefulWidget {
@@ -55,6 +69,8 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
   late TextEditingController _penaltyCtrl;
   late TextEditingController _noteCtrl;
   ShiftMood? _mood;
+  bool _busy = false;
+  String? _error;
 
   bool get _isMultiple => widget.dateKeys.length > 1;
 
@@ -68,19 +84,19 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
     _endTime = s?.endTime ?? _type.defaultEnd;
     _mood = s?.mood;
 
-    String numText(double v) => v == 0
-        ? ''
-        : (v == v.roundToDouble() ? v.round().toString() : v.toString());
-
     _incomeCtrl = TextEditingController(
-      text: s != null ? numText(s.income) : numText(defaultPay),
+      text: s != null
+          ? AppFormatters.editableNumber(s.income)
+          : AppFormatters.editableNumber(defaultPay),
     );
-    _bonusCtrl = TextEditingController(text: s != null ? numText(s.bonus) : '');
+    _bonusCtrl = TextEditingController(
+      text: s != null ? AppFormatters.editableNumber(s.bonus) : '',
+    );
     _overtimeCtrl = TextEditingController(
-      text: s != null ? numText(s.overtime) : '',
+      text: s != null ? AppFormatters.editableNumber(s.overtime) : '',
     );
     _penaltyCtrl = TextEditingController(
-      text: s != null ? numText(s.penalty) : '',
+      text: s != null ? AppFormatters.editableNumber(s.penalty) : '',
     );
     _noteCtrl = TextEditingController(text: s?.note ?? '');
   }
@@ -101,10 +117,9 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
       _startTime = tpl.startTime;
       _endTime = tpl.endTime;
       if (tpl.type.isWorking && tpl.defaultIncome > 0) {
-        _incomeCtrl.text = tpl.defaultIncome == tpl.defaultIncome.roundToDouble()
-            ? tpl.defaultIncome.round().toString()
-            : tpl.defaultIncome.toString();
+        _incomeCtrl.text = AppFormatters.editableNumber(tpl.defaultIncome);
       }
+      _error = null;
     });
   }
 
@@ -112,8 +127,8 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
     final currentStr = isStart ? _startTime : _endTime;
     final parts = currentStr.split(':');
     final initial = TimeOfDay(
-      hour: int.tryParse(parts[0]) ?? 8,
-      minute: parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0,
+      hour: parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 8).clamp(0, 23) : 8,
+      minute: parts.length > 1 ? (int.tryParse(parts[1]) ?? 0).clamp(0, 59) : 0,
     );
     final picked = await showTimePicker(
       context: context,
@@ -123,7 +138,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
         child: child!,
       ),
     );
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
     final formatted = AppFormatters.time(picked.hour, picked.minute);
     setState(() {
       if (isStart) {
@@ -134,49 +149,129 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
     });
   }
 
-  Future<void> _save() async {
-    final income = AppFormatters.parseAmount(_incomeCtrl.text) ?? 0.0;
-    final bonus = AppFormatters.parseAmount(_bonusCtrl.text) ?? 0.0;
-    final overtime = AppFormatters.parseAmount(_overtimeCtrl.text) ?? 0.0;
-    final penalty = AppFormatters.parseAmount(_penaltyCtrl.text) ?? 0.0;
+  double? _parseOptional(TextEditingController ctrl, String fieldName) {
+    final raw = ctrl.text.trim();
+    if (raw.isEmpty) return 0.0;
+    final parsed = AppFormatters.parseAmount(raw);
+    if (parsed == null) {
+      setState(() => _error = 'Некорректное значение в поле «$fieldName».');
+      return null;
+    }
+    return parsed;
+  }
 
+  Future<void> _save() async {
+    if (_busy) return;
+    final income = _type.isWorking ? _parseOptional(_incomeCtrl, 'Ставка') : 0.0;
+    if (income == null) return;
+    final bonus = _type.isWorking ? _parseOptional(_bonusCtrl, 'Премия') : 0.0;
+    if (bonus == null) return;
+    final overtime =
+        _type.isWorking ? _parseOptional(_overtimeCtrl, 'Перераб.') : 0.0;
+    if (overtime == null) return;
+    final penalty = _type.isWorking ? _parseOptional(_penaltyCtrl, 'Штраф') : 0.0;
+    if (penalty == null) return;
+
+    final existingMap = widget.controller.shifts;
     final shifts = [
       for (final key in widget.dateKeys)
-        Shift(
-          dateKey: key,
-          type: _type,
-          income: _type.isWorking ? income : 0,
-          bonus: _type.isWorking ? bonus : 0,
-          overtime: _type.isWorking ? overtime : 0,
-          penalty: _type.isWorking ? penalty : 0,
-          startTime: _type.isWorking ? _startTime : '00:00',
-          endTime: _type.isWorking ? _endTime : '00:00',
-          note: _noteCtrl.text.trim(),
-          mood: _type.isWorking ? _mood : null,
-          isConfirmed: !_isMultiple &&
-              _type.isWorking &&
-              (widget.initialShift?.isConfirmed ?? false),
-          confirmedAt: !_isMultiple && _type.isWorking
-              ? widget.initialShift?.confirmedAt
-              : null,
-        ),
+        () {
+          final existing = _isMultiple ? existingMap[key] : widget.initialShift;
+          final keepConfirmed = _type.isWorking && (existing?.isConfirmed ?? false);
+          return Shift(
+            dateKey: key,
+            type: _type,
+            income: _type.isWorking ? income : 0,
+            bonus: _type.isWorking ? bonus : 0,
+            overtime: _type.isWorking ? overtime : 0,
+            penalty: _type.isWorking ? penalty : 0,
+            startTime: _type.isWorking ? _startTime : '00:00',
+            endTime: _type.isWorking ? _endTime : '00:00',
+            note: _noteCtrl.text.trim(),
+            mood: _type.isWorking ? _mood : null,
+            isConfirmed: keepConfirmed,
+            confirmedAt: keepConfirmed ? existing?.confirmedAt : null,
+            appliedSplitGoalId: keepConfirmed ? existing?.appliedSplitGoalId : null,
+            appliedSplitGoalAmount:
+                keepConfirmed ? (existing?.appliedSplitGoalAmount ?? 0) : 0,
+            appliedSplitEmergencyId:
+                keepConfirmed ? existing?.appliedSplitEmergencyId : null,
+            appliedSplitEmergencyAmount:
+                keepConfirmed ? (existing?.appliedSplitEmergencyAmount ?? 0) : 0,
+          );
+        }(),
     ];
 
-    if (shifts.length == 1) {
-      await widget.controller.saveShift(shifts.first);
-    } else {
-      await widget.controller.saveShiftsBatch(shifts);
+    setState(() => _busy = true);
+    try {
+      if (shifts.length == 1) {
+        await widget.controller.saveShift(shifts.first);
+      } else {
+        await widget.controller.saveShiftsBatch(shifts);
+      }
+      if (mounted) Navigator.of(context).pop(true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    if (mounted) Navigator.of(context).pop();
   }
 
   Future<void> _delete() async {
-    if (_isMultiple) {
-      await widget.controller.deleteShiftsBatch(widget.dateKeys);
-    } else if (widget.dateKeys.isNotEmpty) {
-      await widget.controller.deleteShift(widget.dateKeys.first);
+    if (_busy) return;
+    final existingMap = widget.controller.shifts;
+    final confirmedCount = widget.dateKeys
+        .where((k) => existingMap[k]?.isConfirmed == true)
+        .length;
+    final hasSplit = widget.dateKeys
+        .any((k) => existingMap[k]?.hasAppliedSplit == true);
+
+    var reverseSplits = false;
+    if (_isMultiple || confirmedCount > 0) {
+      final res = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) => AlertDialog(
+          title: Text(_isMultiple ? 'Удалить ${widget.dateKeys.length} дн.?' : 'Удалить закрытую смену?'),
+          content: Text(
+            hasSplit
+                ? 'При удалении закрытой смены начисление в цели и подушку будет возвращено.'
+                : 'Запись будет удалена из календаря.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: dlgCtx.ritm.danger,
+                foregroundColor: dlgCtx.ritm.onDanger,
+              ),
+              onPressed: () => Navigator.of(dlgCtx).pop(true),
+              child: const Text('Удалить'),
+            ),
+          ],
+        ),
+      );
+      if (res != true || !mounted) return;
+      reverseSplits = hasSplit;
     }
-    if (mounted) Navigator.of(context).pop();
+
+    setState(() => _busy = true);
+    try {
+      if (_isMultiple) {
+        await widget.controller.deleteShiftsBatch(
+          widget.dateKeys,
+          reverseSplits: reverseSplits,
+        );
+      } else if (widget.dateKeys.isNotEmpty) {
+        await widget.controller.deleteShift(
+          widget.dateKeys.first,
+          reverseSplit: reverseSplits,
+        );
+      }
+      if (mounted) Navigator.of(context).pop(true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -217,34 +312,37 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                 if (widget.initialShift != null || _isMultiple)
                   IconButton(
                     tooltip: 'Удалить',
-                    onPressed: _delete,
+                    onPressed: _busy ? null : _delete,
                     icon: Icon(Icons.delete_outline_rounded, color: c.danger),
                   ),
               ],
             ),
             const SizedBox(height: 12),
 
-            // Quick templates strip
+            // Quick templates strip (dynamic height avoids font-scale clipping)
             if (templates.isNotEmpty) ...[
-              SizedBox(
-                height: 36,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: templates.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    final tpl = templates[index];
-                    return ActionChip(
-                      avatar: Icon(tpl.type.icon, size: 15, color: c.textSecondary),
-                      label: Text(
-                        tpl.defaultIncome > 0
-                            ? '${tpl.name} · ${AppFormatters.cellMoney(tpl.defaultIncome)}'
-                            : tpl.name,
-                        style: const TextStyle(fontSize: 12.5),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (int i = 0; i < templates.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      ActionChip(
+                        avatar: Icon(
+                          templates[i].type.icon,
+                          size: 15,
+                          color: c.textSecondary,
+                        ),
+                        label: Text(
+                          templates[i].defaultIncome > 0
+                              ? '${templates[i].name} · ${AppFormatters.cellMoney(templates[i].defaultIncome)}'
+                              : templates[i].name,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        onPressed: () => _applyTemplate(templates[i]),
                       ),
-                      onPressed: () => _applyTemplate(tpl),
-                    );
-                  },
+                    ],
+                  ],
                 ),
               ),
               const SizedBox(height: 14),
@@ -271,7 +369,10 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                         }),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 9,
+                            horizontal: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: _type == t ? _typeColor(c, t) : Colors.transparent,
                             borderRadius: BorderRadius.circular(12),
@@ -288,6 +389,8 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                               const SizedBox(height: 2),
                               Text(
                                 t == ShiftType.off ? 'Вых.' : t.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
@@ -337,6 +440,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                   hintText: 'Например, 4500',
                   prefixIcon: const Icon(Icons.payments_outlined, size: 20),
                 ),
+                onChanged: (_) => setState(() => _error = null),
               ),
               if (s.showBonusField || s.showOvertimeField) ...[
                 const SizedBox(height: 10),
@@ -352,6 +456,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                           decoration: InputDecoration(
                             labelText: 'Премия (${cur.symbol})',
                           ),
+                          onChanged: (_) => setState(() => _error = null),
                         ),
                       ),
                     if (s.showBonusField && s.showOvertimeField)
@@ -366,6 +471,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                           decoration: InputDecoration(
                             labelText: 'Перераб. (${cur.symbol})',
                           ),
+                          onChanged: (_) => setState(() => _error = null),
                         ),
                       ),
                   ],
@@ -381,6 +487,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                   decoration: InputDecoration(
                     labelText: 'Штраф / вычет (${cur.symbol})',
                   ),
+                  onChanged: (_) => setState(() => _error = null),
                 ),
               ],
             ],
@@ -414,7 +521,10 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                             setState(() => _mood = _mood == m ? null : m),
                         child: Container(
                           margin: const EdgeInsets.symmetric(horizontal: 3),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                            horizontal: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: _mood == m
                                 ? c.primaryContainer
@@ -431,6 +541,8 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                               const SizedBox(height: 2),
                               Text(
                                 m.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
@@ -448,6 +560,18 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
               ),
             ],
 
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: TextStyle(
+                  color: c.danger,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+
             const SizedBox(height: 16),
             if (!_isMultiple && widget.initialShift != null && _type.isWorking) ...[
               if (!widget.initialShift!.isConfirmed)
@@ -456,43 +580,58 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                     backgroundColor: c.goldContainer,
                     foregroundColor: c.gold,
                   ),
-                  onPressed: () {
-                    final s = widget.initialShift!;
-                    Navigator.of(context).pop();
-                    showCloseShiftSheet(
-                      context,
-                      controller: widget.controller,
-                      shift: s.copyWith(
-                        type: _type,
-                        income: AppFormatters.parseAmount(_incomeCtrl.text) ?? 0,
-                        bonus: AppFormatters.parseAmount(_bonusCtrl.text) ?? 0,
-                        overtime:
-                            AppFormatters.parseAmount(_overtimeCtrl.text) ?? 0,
-                        penalty:
-                            AppFormatters.parseAmount(_penaltyCtrl.text) ?? 0,
-                        startTime: _startTime,
-                        endTime: _endTime,
-                        note: _noteCtrl.text.trim(),
-                        mood: _mood,
-                      ),
-                    );
-                  },
+                  onPressed: _busy
+                      ? null
+                      : () {
+                          final income = _parseOptional(_incomeCtrl, 'Ставка');
+                          if (income == null) return;
+                          final bonus = _parseOptional(_bonusCtrl, 'Премия');
+                          if (bonus == null) return;
+                          final overtime =
+                              _parseOptional(_overtimeCtrl, 'Перераб.');
+                          if (overtime == null) return;
+                          final penalty = _parseOptional(_penaltyCtrl, 'Штраф');
+                          if (penalty == null) return;
+                          final updated = widget.initialShift!.copyWith(
+                            type: _type,
+                            income: income,
+                            bonus: bonus,
+                            overtime: overtime,
+                            penalty: penalty,
+                            startTime: _startTime,
+                            endTime: _endTime,
+                            note: _noteCtrl.text.trim(),
+                            mood: _mood,
+                            clearMood: _mood == null,
+                          );
+                          Navigator.of(context).pop(_CloseShiftRequest(updated));
+                        },
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
                   label: const Text('Закрыть смену и разделить'),
                 )
               else
                 OutlinedButton.icon(
-                  onPressed: () async {
-                    await widget.controller.reopenShift(widget.initialShift!);
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          setState(() => _busy = true);
+                          try {
+                            await widget.controller
+                                .reopenShift(widget.initialShift!);
+                            if (context.mounted) {
+                              Navigator.of(context).pop(true);
+                            }
+                          } finally {
+                            if (mounted) setState(() => _busy = false);
+                          }
+                        },
                   icon: const Icon(Icons.undo_rounded, size: 18),
                   label: const Text('Смена закрыта · открыть снова'),
                 ),
               const SizedBox(height: 8),
             ],
             FilledButton(
-              onPressed: _save,
+              onPressed: _busy ? null : _save,
               child: Text(
                 _isMultiple
                     ? 'Сохранить на ${widget.dateKeys.length} дн.'
@@ -544,19 +683,31 @@ class _TimePill extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: Theme.of(context).textTheme.bodySmall),
-                  Text(
-                    value,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontFeatures: const [FontFeature.tabularFigures()],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
-                  ),
-                ],
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               Icon(Icons.access_time_rounded, size: 18, color: c.textSecondary),
             ],
           ),

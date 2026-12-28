@@ -1,5 +1,7 @@
+import java.io.File
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -9,9 +11,41 @@ plugins {
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
-val hasReleaseKeystore = keystorePropertiesFile.exists()
-if (hasReleaseKeystore) {
+val hasKeyProperties = keystorePropertiesFile.exists()
+if (hasKeyProperties) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+val envStorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val envStorePass = System.getenv("ANDROID_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val envKeyPass = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val envKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+
+val resolvedStorePath = envStorePath ?: keystoreProperties.getProperty("storeFile")
+val resolvedStorePass = envStorePass ?: keystoreProperties.getProperty("storePassword")
+val resolvedKeyPass = envKeyPass ?: keystoreProperties.getProperty("keyPassword")
+val resolvedKeyAlias = envKeyAlias ?: keystoreProperties.getProperty("keyAlias")
+
+val hasReleaseKeystore = !resolvedStorePath.isNullOrBlank() &&
+    !resolvedStorePass.isNullOrBlank() &&
+    !resolvedKeyPass.isNullOrBlank() &&
+    !resolvedKeyAlias.isNullOrBlank()
+
+val allowDebugSigning =
+    project.findProperty("allowDebugSigning")?.toString()?.toBoolean() == true
+
+gradle.taskGraph.whenReady {
+    val wantsReleaseArtifact = allTasks.any { task ->
+        task.name.contains("Release", ignoreCase = true) &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("bundle") ||
+                task.name.startsWith("package"))
+    }
+    if (wantsReleaseArtifact && !hasReleaseKeystore && !allowDebugSigning) {
+        throw GradleException(
+            "Release signing credentials are missing. Provide android/key.properties or ANDROID_KEYSTORE_PATH/ANDROID_STORE_PASSWORD/ANDROID_KEY_PASSWORD/ANDROID_KEY_ALIAS, or pass -PallowDebugSigning=true for local testing."
+        )
+    }
 }
 
 android {
@@ -37,10 +71,12 @@ android {
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
-                storeFile = file(keystoreProperties.getProperty("storeFile"))
-                storePassword = keystoreProperties.getProperty("storePassword")
+                val path = resolvedStorePath!!
+                val f = File(path)
+                storeFile = if (f.isAbsolute) f else file(path)
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPass
+                storePassword = resolvedStorePass
             }
         }
     }
@@ -54,7 +90,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Uses permanent release keystore when android/key.properties is provided (CI / release builds).
+            // Uses permanent release keystore when configured (env vars or android/key.properties).
+            // Release artifact tasks fail in taskGraph.whenReady if absent unless -PallowDebugSigning=true.
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

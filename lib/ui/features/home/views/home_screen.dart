@@ -33,67 +33,16 @@ class HomeScreen extends StatelessWidget {
   final ValueChanged<int> onNavigateTab;
 
   void _showSplitIncomeSheet(BuildContext context) {
-    final c = context.ritm;
-    final cur = controller.activeCurrency;
-    final textCtrl = TextEditingController();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      backgroundColor: c.card,
+      backgroundColor: context.ritm.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          4,
-          20,
-          sheetBottomPadding(ctx, min: 20),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Распределить доход',
-                    style: Theme.of(ctx).textTheme.titleLarge,
-                  ),
-                ),
-                const InfoHelpButton(topic: HelpTopic.autoSplit),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Правило: ${controller.settings.splitMainGoalPct}% цель · ${controller.settings.splitEmergencyPct}% подушка · ${controller.settings.splitExpensesPct}% расходы',
-              style: Theme.of(ctx).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: textCtrl,
-              autofocus: true,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(
-                labelText: 'Сумма дохода (${cur.symbol})',
-                hintText: 'Например, 5000',
-              ),
-            ),
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed: () async {
-                final val = AppFormatters.parseAmount(textCtrl.text) ?? 0.0;
-                if (val > 0) await controller.applyIncomeSplit(val);
-                if (ctx.mounted) Navigator.of(ctx).pop();
-              },
-              child: const Text('Распределить'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _SplitIncomeSheet(controller: controller),
     );
   }
 
@@ -132,6 +81,7 @@ class HomeScreen extends StatelessWidget {
                 onComplete: () => controller.setOnboardingDone(true),
                 onQuickAutoFill: () =>
                     showAutoFillSheet(context, controller: controller),
+                onOpenCalendar: () => onNavigateTab(1),
               ),
               onOpenGuide: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => const GuideScreen()),
@@ -148,21 +98,124 @@ class HomeScreen extends StatelessWidget {
         color: c.primary,
         onRefresh: () => controller.refreshRates(userInitiated: true),
         child: controller.hasAnyData ||
-                controller.settings.monthlySalary > 0
+                controller.settings.monthlySalary > 0 ||
+                controller.settings.closedSalaryMonths.isNotEmpty
             ? _ActiveDashboard(
                 controller: controller,
                 onNavigateTab: onNavigateTab,
                 onSplitIncome: () => _showSplitIncomeSheet(context),
               )
-            : _CleanWelcomeView(controller: controller),
+            : _CleanWelcomeView(
+                controller: controller,
+                onNavigateTab: onNavigateTab,
+              ),
+      ),
+    );
+  }
+}
+
+class _SplitIncomeSheet extends StatefulWidget {
+  const _SplitIncomeSheet({required this.controller});
+  final AppController controller;
+
+  @override
+  State<_SplitIncomeSheet> createState() => _SplitIncomeSheetState();
+}
+
+class _SplitIncomeSheetState extends State<_SplitIncomeSheet> {
+  final TextEditingController _textCtrl = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final val = AppFormatters.parseAmount(_textCtrl.text);
+    if (val == null || val <= 0) {
+      setState(() => _error = 'Введите сумму больше 0.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.controller.applyIncomeSplit(val);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final cur = ctrl.activeCurrency;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        sheetBottomPadding(context, min: 20),
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Распределить доход',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                const InfoHelpButton(topic: HelpTopic.autoSplit),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Правило: ${ctrl.settings.splitMainGoalPct}% цель · ${ctrl.settings.splitEmergencyPct}% подушка · ${ctrl.settings.splitExpensesPct}% расходы',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _textCtrl,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Сумма дохода (${cur.symbol})',
+                hintText: 'Например, 5000',
+                errorText: _error,
+              ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _busy ? null : _submit,
+              child: const Text('Распределить'),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _CleanWelcomeView extends StatelessWidget {
-  const _CleanWelcomeView({required this.controller});
+  const _CleanWelcomeView({
+    required this.controller,
+    required this.onNavigateTab,
+  });
+
   final AppController controller;
+  final ValueChanged<int> onNavigateTab;
 
   @override
   Widget build(BuildContext context) {
@@ -170,6 +223,7 @@ class _CleanWelcomeView extends StatelessWidget {
     final payMode = controller.settings.payMode;
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
       children: [
         Text(
@@ -256,7 +310,7 @@ class _CleanWelcomeView extends StatelessWidget {
           ),
           label: Text(
             payMode == PayMode.monthly
-                ? 'Указать зарплату за месяц'
+                ? 'Подтвердить получение зарплаты'
                 : 'Заполнить график смен',
           ),
         ),
@@ -279,6 +333,7 @@ class _CleanWelcomeView extends StatelessWidget {
               onComplete: () => controller.setOnboardingDone(true),
               onQuickAutoFill: () =>
                   showAutoFillSheet(context, controller: controller),
+              onOpenCalendar: () => onNavigateTab(1),
             ),
             icon: Icon(Icons.play_circle_outline_rounded, size: 18, color: c.gold),
             label: Text(
@@ -344,7 +399,10 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
 
     final isMonthly = s.payMode == PayMode.monthly;
     final salaryClosed = s.isSalaryClosedForMonth(now);
-    final monthlySalary = ctrl.convertFromPrimary(s.monthlySalary);
+    final closedAmount = s.closedSalaryAmountForMonth(now) ?? s.monthlySalary;
+    final monthlySalary = ctrl.convertFromPrimary(
+      salaryClosed ? closedAmount : s.monthlySalary,
+    );
 
     // Hero shows ONLY CONFIRMED/EARNED money!
     final earnedDisplay = isMonthly
@@ -358,6 +416,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
     final plan = ctrl.plan;
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
       children: [
         // 1. Live countdown pill
@@ -414,8 +473,11 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
             ),
+            const SizedBox(width: 8),
             Text(
-              '${stats.confirmedShifts}/${stats.workShifts} смен',
+              isMonthly
+                  ? (salaryClosed ? 'Оклад получен' : 'Оклад не отмечен')
+                  : '${stats.confirmedShifts}/${stats.workShifts} смен',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
@@ -453,6 +515,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   AppFormatters.money(expectedDisplay, cur),
                   style: TextStyle(
@@ -532,7 +595,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                   minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
-                onPressed: isMonthly
+                onPressed: isMonthly && !salaryClosed
                     ? () => showCloseMonthlySalarySheet(
                         context,
                         controller: ctrl,
@@ -589,6 +652,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
                 FilledButton(
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(0, 38),
@@ -625,7 +689,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       Text(
-                        pendingShift.totalIncome > 0
+                        pendingShift.totalIncome != 0
                             ? '${AppFormatters.money(ctrl.shiftEstimatedPay(pendingShift), cur)} → разделим по целям'
                             : 'Укажите, сколько заработали за день',
                         style: Theme.of(context).textTheme.bodySmall,
@@ -633,6 +697,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
                 FilledButton(
                   style: FilledButton.styleFrom(
                     backgroundColor: c.goldBar,
@@ -710,7 +775,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                           Text(
                             todayShift.isConfirmed
                                 ? 'Закрыта · ${AppFormatters.money(ctrl.shiftEstimatedPay(todayShift), cur)}'
-                                : (todayShift.totalIncome > 0
+                                : (todayShift.totalIncome != 0
                                       ? 'Ожидается · ${AppFormatters.money(ctrl.shiftEstimatedPay(todayShift), cur)}'
                                       : 'Нажмите после смены, чтобы внести сумму'),
                             style: TextStyle(
@@ -755,6 +820,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Text(
                           AppFormatters.percent(primaryGoal.progress),
                           style: TextStyle(
@@ -783,6 +849,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ),
+                        const SizedBox(width: 8),
                         TextButton(
                           style: TextButton.styleFrom(
                             backgroundColor: c.primaryContainer,
@@ -791,12 +858,19 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                             shape: const StadiumBorder(),
                           ),
-                          onPressed: () => showDepositSheet(
-                            context,
-                            controller: ctrl,
-                            goal: primaryGoal,
-                            prefillAmount: plan.primaryGoalDaily,
-                          ),
+                          onPressed: () {
+                            final prefillInGoalCur = ctrl.rates.convert(
+                              plan.primaryGoalDaily,
+                              from: cur,
+                              to: primaryGoal.currency,
+                            );
+                            showDepositSheet(
+                              context,
+                              controller: ctrl,
+                              goal: primaryGoal,
+                              prefillAmount: prefillInGoalCur,
+                            );
+                          },
                           child: const Text('+ Пополнить'),
                         ),
                       ],
@@ -844,7 +918,7 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Нужно в месяц (налог ${(plan.taxRate * 100).round()}%): ${AppFormatters.money(plan.totalGrossNeededMonthly, cur)}',
+                    'Нужно в месяц (налог ${AppFormatters.taxPercent(plan.taxRate)}): ${AppFormatters.money(plan.totalGrossNeededMonthly, cur)}',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,

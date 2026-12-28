@@ -13,6 +13,7 @@ class AppFormatters {
   static final DateFormat _dayFullMonth = DateFormat('d MMMM', 'ru_RU');
   static final DateFormat _monthYear = DateFormat('LLLL yyyy', 'ru_RU');
   static final DateFormat _monthShort = DateFormat('MMM', 'ru_RU');
+  static final DateFormat _monthShortYear = DateFormat('MMM yy', 'ru_RU');
   static final DateFormat _dateTime = DateFormat('d MMM, HH:mm', 'ru_RU');
   static final DateFormat _fullNumericDate = DateFormat('dd.MM.yyyy', 'ru_RU');
 
@@ -22,13 +23,19 @@ class AppFormatters {
     bool showSign = false,
     bool forceDecimals = false,
   }) {
+    if (!amount.isFinite) return '—';
     final absVal = amount.abs();
     final useDecimals =
         forceDecimals || (currency.decimals > 0 && absVal > 0 && absVal < 1000);
+    final roundedZero = useDecimals
+        ? (absVal * 100).round() == 0
+        : absVal.round() == 0;
     final raw = useDecimals
-        ? _decFormat.format(absVal)
+        ? _decFormat.format(roundedZero ? 0.0 : absVal)
         : _intFormat.format(absVal.round());
-    final sign = amount < 0
+    final sign = roundedZero
+        ? ''
+        : amount < 0
         ? '−'
         : showSign && amount > 0
         ? '+'
@@ -37,13 +44,14 @@ class AppFormatters {
   }
 
   static String moneyCompact(double amount, AppCurrency currency) {
+    if (!amount.isFinite) return '—';
     final absVal = amount.abs();
-    final sign = amount < 0 ? '−' : '';
-    if (absVal >= 1000000000) {
+    final sign = amount < 0 && absVal.round() != 0 ? '−' : '';
+    if (absVal >= 999950000) {
       final v = (absVal / 1000000000).toStringAsFixed(1).replaceAll('.', ',');
       return '$sign$v\u00A0млрд\u00A0${currency.symbol}';
     }
-    if (absVal >= 1000000) {
+    if (absVal >= 999500) {
       final v = (absVal / 1000000)
           .toStringAsFixed(absVal >= 10000000 ? 1 : 2)
           .replaceAll('.', ',');
@@ -51,26 +59,33 @@ class AppFormatters {
     }
     if (absVal >= 10000) {
       final v = (absVal / 1000).toStringAsFixed(absVal >= 100000 ? 0 : 1);
-      return '$sign${v.replaceAll('.0', '').replaceAll('.', ',')}k';
+      final clean = v.endsWith('.0') ? v.substring(0, v.length - 2) : v;
+      return '$sign${clean.replaceAll('.', ',')}k\u00A0${currency.symbol}';
     }
     return money(amount, currency);
   }
 
   static String cellMoney(double amount) {
+    if (!amount.isFinite) return '—';
     final absVal = amount.abs();
-    if (absVal >= 1000000) {
-      return '${(absVal / 1000000).toStringAsFixed(1)}M';
+    final sign = amount < 0 && absVal.round() != 0 ? '−' : '';
+    if (absVal >= 999500) {
+      final v = (absVal / 1000000).toStringAsFixed(1).replaceAll('.', ',');
+      final clean = v.endsWith(',0') ? v.substring(0, v.length - 2) : v;
+      return '$sign${clean}M';
     }
     if (absVal >= 1000) {
       final v = absVal / 1000;
-      return v == v.roundToDouble() || v >= 10
-          ? '${v.round()}k'
-          : '${v.toStringAsFixed(1)}k';
+      if (v >= 9.95) return '$sign${v.round()}k';
+      final s = v.toStringAsFixed(1).replaceAll('.', ',');
+      final clean = s.endsWith(',0') ? s.substring(0, s.length - 2) : s;
+      return '$sign${clean}k';
     }
-    return absVal.round().toString();
+    return '$sign${absVal.round()}';
   }
 
   static String rate(double value) {
+    if (!value.isFinite) return '—';
     if (value >= 100) return value.toStringAsFixed(2).replaceAll('.', ',');
     if (value >= 1) return value.toStringAsFixed(3).replaceAll('.', ',');
     if (value >= 0.01) return value.toStringAsFixed(4).replaceAll('.', ',');
@@ -78,20 +93,42 @@ class AppFormatters {
   }
 
   static String hours(double value) {
+    if (!value.isFinite) return '—';
     if (value == value.roundToDouble()) return '${value.round()}\u00A0ч';
     return '${value.toStringAsFixed(1).replaceAll('.', ',')}\u00A0ч';
   }
 
   static String percent(double ratio) {
+    if (!ratio.isFinite) return '—';
     final pct = (ratio * 100).clamp(0, 999);
     if (pct == pct.roundToDouble()) return '${pct.round()}%';
     return '${pct.toStringAsFixed(1).replaceAll('.', ',')}%';
   }
 
+  /// Formats a percentage value like `13.5` cleanly (`13,5%` or `13%`).
+  static String taxPercent(double rateRatio) {
+    if (!rateRatio.isFinite) return '—';
+    final pct = (rateRatio * 100).clamp(0.0, 100.0);
+    if ((pct - pct.roundToDouble()).abs() < 0.001) return '${pct.round()}%';
+    final s = pct.toStringAsFixed(2).replaceAll(RegExp(r'0+$'), '').replaceAll(RegExp(r'\.$'), '');
+    return '${s.replaceAll('.', ',')}%';
+  }
+
   static String date(DateTime d) => _shortDate.format(d);
-  static String dayMonth(DateTime d) => _dayMonth.format(d);
-  static String dayFullMonth(DateTime d) => _dayFullMonth.format(d);
-  static String monthShort(DateTime d) => _monthShort.format(d);
+
+  static String dayMonth(DateTime d, {DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    return d.year == ref.year ? _dayMonth.format(d) : _shortDate.format(d);
+  }
+
+  static String dayFullMonth(DateTime d, {DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    return d.year == ref.year ? _dayFullMonth.format(d) : _shortDate.format(d);
+  }
+
+  static String monthShort(DateTime d, {bool includeYear = false}) =>
+      includeYear ? _monthShortYear.format(d) : _monthShort.format(d);
+
   static String dateTime(DateTime d) => _dateTime.format(d);
   static String numericDate(DateTime d) => _fullNumericDate.format(d);
 
@@ -132,18 +169,49 @@ class AppFormatters {
     return '$days дней';
   }
 
-  /// Comma-safe and space-safe decimal parser for RU/CIS keyboards.
-  static double? parseAmount(String input) {
-    final cleaned = input
-        .replaceAll(' ', '')
-        .replaceAll('\u00A0', '')
-        .replaceAll(',', '.')
-        .trim();
-    if (cleaned.isEmpty) return null;
-    final parsed = double.tryParse(cleaned);
-    if (parsed == null || parsed.isNaN || parsed.isInfinite || parsed < 0) {
-      return null;
+  /// Editable number text preserving decimals when present (avoids truncating cents).
+  static String editableNumber(double value) {
+    if (!value.isFinite || value == 0) return '';
+    if ((value - value.roundToDouble()).abs() < 0.0001) {
+      return value.round().toString();
     }
-    return parsed;
+    return value
+        .toStringAsFixed(2)
+        .replaceAll(RegExp(r'0+$'), '')
+        .replaceAll(RegExp(r'\.$'), '')
+        .replaceAll('.', ',');
+  }
+
+  /// Comma-safe and Unicode-whitespace-safe decimal parser for RU/CIS/EN keyboards.
+  static double? parseAmount(String input) {
+    var cleaned = input.replaceAll(RegExp(r'[\s\u00A0\u202F\u2009]+'), '').trim();
+    if (cleaned.isEmpty) return null;
+    if (cleaned.startsWith('-')) return null;
+
+    final hasDot = cleaned.contains('.');
+    final hasComma = cleaned.contains(',');
+    if (hasDot && hasComma) {
+      // Treat whichever separator occurs last as the decimal mark.
+      final lastDot = cleaned.lastIndexOf('.');
+      final lastComma = cleaned.lastIndexOf(',');
+      if (lastComma > lastDot) {
+        cleaned = cleaned.replaceAll('.', '').replaceAll(',', '.');
+      } else {
+        cleaned = cleaned.replaceAll(',', '');
+      }
+    } else if (hasComma) {
+      final parts = cleaned.split(',');
+      if (parts.length == 2 && parts[1].length == 3 && parts[0].isNotEmpty) {
+        // Ambiguous thousands separator like "1,500" — treat as integer only if whole group matches?
+        // In RU locale users usually type "1,5" (1-2 decimals); "1,500" is almost always thousands (EN).
+        cleaned = cleaned.replaceAll(',', '');
+      } else {
+        cleaned = cleaned.replaceAll(',', '.');
+      }
+    }
+
+    final parsed = double.tryParse(cleaned);
+    if (parsed == null || !parsed.isFinite || parsed < 0) return null;
+    return parsed == 0 ? 0.0 : parsed;
   }
 }

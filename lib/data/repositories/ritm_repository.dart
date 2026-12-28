@@ -20,6 +20,8 @@ class RitmRepository {
   final CurrencyApiService currencyApiService;
   final NotificationService notificationService;
 
+  int get decryptionErrorCount => databaseService.lastDecryptionErrors;
+
   Future<Map<String, Shift>> loadShifts() => databaseService.loadShifts();
   Future<void> saveShift(Shift shift) => databaseService.upsertShift(shift);
   Future<void> saveShiftsBatch(List<Shift> shifts) =>
@@ -54,13 +56,18 @@ class RitmRepository {
       databaseService.saveExchangeRates(snapshot);
 
   Future<ExchangeRateSnapshot> refreshRates() async {
+    final current = await databaseService.loadExchangeRates();
     final fresh = await currencyApiService.fetchLatestRates();
-    await databaseService.saveExchangeRates(fresh);
-    return fresh;
+    final merged = current.mergedWithApiRates(fresh);
+    await databaseService.saveExchangeRates(merged);
+    return merged;
   }
 
-  Future<String> exportBackupJson({String? password}) =>
-      databaseService.exportBackupJson(password: password);
+  Future<String> exportBackupJson({String? password, bool allowPlaintext = false}) =>
+      databaseService.exportBackupJson(
+        password: password,
+        allowPlaintext: allowPlaintext,
+      );
   bool isEncryptedBackup(String rawPayload) =>
       databaseService.isEncryptedBackup(rawPayload);
   Future<({int shifts, int goals, int expenses})> importBackupJson(

@@ -7,9 +7,10 @@ import '../app_theme.dart';
 /// Opens a crisp, full-screen 3-step onboarding route (zero bottom-sheet clipping!).
 Future<void> showOnboardingSheet(
   BuildContext context, {
-  AppController? controller,
+  required AppController controller,
   required VoidCallback onComplete,
   required VoidCallback onQuickAutoFill,
+  VoidCallback? onOpenCalendar,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -18,6 +19,7 @@ Future<void> showOnboardingSheet(
         controller: controller,
         onComplete: onComplete,
         onQuickAutoFill: onQuickAutoFill,
+        onOpenCalendar: onOpenCalendar,
       ),
     ),
   );
@@ -25,14 +27,16 @@ Future<void> showOnboardingSheet(
 
 class _OnboardingScreen extends StatefulWidget {
   const _OnboardingScreen({
-    this.controller,
+    required this.controller,
     required this.onComplete,
     required this.onQuickAutoFill,
+    this.onOpenCalendar,
   });
 
-  final AppController? controller;
+  final AppController controller;
   final VoidCallback onComplete;
   final VoidCallback onQuickAutoFill;
+  final VoidCallback? onOpenCalendar;
 
   @override
   State<_OnboardingScreen> createState() => _OnboardingScreenState();
@@ -41,12 +45,13 @@ class _OnboardingScreen extends StatefulWidget {
 class _OnboardingScreenState extends State<_OnboardingScreen> {
   final PageController _pageController = PageController();
   int _page = 0;
+  bool _busy = false;
   late PayMode _selectedMode;
 
   @override
   void initState() {
     super.initState();
-    _selectedMode = widget.controller?.settings.payMode ?? PayMode.daily;
+    _selectedMode = widget.controller.settings.payMode;
   }
 
   @override
@@ -55,13 +60,24 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
     super.dispose();
   }
 
-  Future<void> _finish({bool openAutoFill = false}) async {
-    if (widget.controller != null) {
-      await widget.controller!.setPayMode(_selectedMode);
+  Future<void> _finish({bool openPrimaryAction = false, bool skipped = false}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    if (!skipped || _selectedMode != widget.controller.settings.payMode) {
+      if (_selectedMode != widget.controller.settings.payMode) {
+        await widget.controller.setPayMode(_selectedMode);
+      }
     }
-    if (mounted) Navigator.of(context).pop();
+    if (!mounted) return;
+    Navigator.of(context).pop();
     widget.onComplete();
-    if (openAutoFill) widget.onQuickAutoFill();
+    if (openPrimaryAction) {
+      if (_selectedMode == PayMode.monthly && widget.onOpenCalendar != null) {
+        widget.onOpenCalendar!();
+      } else {
+        widget.onQuickAutoFill();
+      }
+    }
   }
 
   @override
@@ -91,7 +107,7 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
                   Text('Ritm', style: Theme.of(context).textTheme.titleLarge),
                   const Spacer(),
                   TextButton(
-                    onPressed: () => _finish(),
+                    onPressed: _busy ? null : () => _finish(skipped: true),
                     child: Text(
                       'Пропустить',
                       style: TextStyle(color: c.textSecondary),
@@ -155,7 +171,9 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed: () => _finish(openAutoFill: true),
+                        onPressed: _busy
+                            ? null
+                            : () => _finish(openPrimaryAction: true),
                         icon: const Icon(Icons.auto_awesome_rounded, size: 18),
                         label: Text(
                           _selectedMode == PayMode.monthly
@@ -168,7 +186,7 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton(
-                        onPressed: () => _finish(),
+                        onPressed: _busy ? null : () => _finish(),
                         child: const Text('Начать работу'),
                       ),
                     ),

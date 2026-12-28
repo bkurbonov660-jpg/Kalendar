@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
 import '../../../../domain/models/app_currency.dart';
@@ -16,212 +19,81 @@ import 'converter_sheet.dart';
 import 'templates_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key, required this.controller});
+  const SettingsScreen({
+    super.key,
+    required this.controller,
+    this.onNavigateTab,
+  });
+
   final AppController controller;
+  final ValueChanged<int>? onNavigateTab;
 
   Future<void> _exportBackup(BuildContext context) async {
-    final passCtrl = TextEditingController();
-    final confirmCtrl = TextEditingController();
-    String? err;
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = box != null ? box.localToGlobal(Offset.zero) & box.size : null;
 
     final password = await showDialog<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('Зашифрованная копия'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Придумайте пароль (минимум 4 символа). Файл будет зашифрован по стандарту AES-256-GCM — без пароля его никто не откроет.',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: passCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Пароль'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: confirmCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Повторите пароль'),
-              ),
-              if (err != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  err!,
-                  style: TextStyle(color: ctx.ritm.danger, fontSize: 12.5),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final p1 = passCtrl.text.trim();
-                final p2 = confirmCtrl.text.trim();
-                if (p1.length < 4) {
-                  setState(() => err = 'Минимум 4 символа.');
-                  return;
-                }
-                if (p1 != p2) {
-                  setState(() => err = 'Пароли не совпадают.');
-                  return;
-                }
-                Navigator.of(ctx).pop(p1);
-              },
-              child: const Text('Зашифровать и сохранить'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _ExportBackupDialog(),
     );
-    passCtrl.dispose();
-    confirmCtrl.dispose();
-    if (password == null) return;
+    if (password == null || !context.mounted) return;
 
-    final encrypted = await controller.exportBackupJson(password: password);
-    await SharePlus.instance.share(
-      ShareParams(
-        text: encrypted,
-        subject: 'Зашифрованная копия Ritm (AES-256)',
-      ),
-    );
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final encrypted = await controller.exportBackupJson(password: password);
+      // Clean stale temp backup dirs from earlier exports before creating a new one.
+      final tempRoot = Directory.systemTemp;
+      try {
+        await for (final entity in tempRoot.list()) {
+          if (entity is Directory &&
+              p.basename(entity.path).startsWith('ritm_backup_')) {
+            await entity.delete(recursive: true);
+          }
+        }
+      } catch (_) {}
+
+      final dir = await tempRoot.createTemp('ritm_backup_');
+      final now = DateTime.now();
+      final stamp =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final file = File(p.join(dir.path, 'ritm_backup_$stamp.ritm.json'));
+      await file.writeAsString(encrypted, flush: true);
+
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'application/json')],
+          subject: 'Зашифрованная копия Ritm (AES-256)',
+          sharePositionOrigin: origin,
+        ),
+      );
+    } catch (e) {
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            e is FormatException
+                ? e.message
+                : 'Не удалось создать резервную копию.',
+          ),
+        ),
+      );
+    }
   }
 
   void _importBackupDialog(BuildContext context) {
-    final textCtrl = TextEditingController();
-    final passCtrl = TextEditingController();
-    var needsPassword = false;
-    String? err;
-
     showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('Импорт резервной копии'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: textCtrl,
-                  maxLines: 5,
-                  decoration: const InputDecoration(
-                    hintText: 'Вставьте зашифрованную копию Ritm...',
-                  ),
-                  onChanged: (val) {
-                    final enc = controller.isEncryptedBackup(val.trim());
-                    if (enc != needsPassword) {
-                      setState(() {
-                        needsPassword = enc;
-                        err = null;
-                      });
-                    }
-                  },
-                ),
-                if (needsPassword) ...[
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: passCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Пароль от резервной копии',
-                    ),
-                  ),
-                ],
-                if (err != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    err!,
-                    style: TextStyle(color: ctx.ritm.danger, fontSize: 12.5),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final raw = textCtrl.text.trim();
-                if (raw.isEmpty) return;
-                if (controller.isEncryptedBackup(raw) &&
-                    passCtrl.text.trim().isEmpty) {
-                  setState(() {
-                    needsPassword = true;
-                    err = 'Введите пароль для расшифровки.';
-                  });
-                  return;
-                }
-                try {
-                  await controller.importBackupJson(
-                    raw,
-                    password: passCtrl.text.trim().isEmpty
-                        ? null
-                        : passCtrl.text.trim(),
-                  );
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                } catch (e) {
-                  setState(() {
-                    err = e is FormatException
-                        ? e.message
-                        : 'Не удалось прочитать копию.';
-                  });
-                }
-              },
-              child: const Text('Восстановить'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _ImportBackupDialog(controller: controller),
     );
   }
 
   void _confirmClearAll(BuildContext context) {
-    final c = context.ritm;
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить все данные?'),
-        content: const Text(
-          'Будут безвозвратно удалены все смены, цели, расходы, шаблоны и настройки на этом устройстве.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: c.danger,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              await controller.clearAllData();
-              if (ctx.mounted) Navigator.of(ctx).pop();
-            },
-            child: const Text('Удалить всё'),
-          ),
-        ],
-      ),
+      builder: (_) => _ConfirmClearAllDialog(controller: controller),
     );
   }
 
   void _editAutoSplit(BuildContext context) {
-    var mainPct = controller.settings.splitMainGoalPct.toDouble();
-    var emgPct = controller.settings.splitEmergencyPct.toDouble();
-
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -231,78 +103,44 @@ class SettingsScreen extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) {
-          final expPct = (100 - mainPct - emgPct).clamp(0, 100);
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              4,
-              20,
-              sheetBottomPadding(ctx, min: 20),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Автораспределение дохода',
-                        style: Theme.of(ctx).textTheme.titleLarge,
-                      ),
-                    ),
-                    const InfoHelpButton(topic: HelpTopic.autoSplit),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text('Главная цель: ${mainPct.round()}%'),
-                Slider(
-                  value: mainPct,
-                  min: 0,
-                  max: 100,
-                  divisions: 20,
-                  onChanged: (v) => setState(() {
-                    mainPct = v;
-                    if (mainPct + emgPct > 100) emgPct = 100 - mainPct;
-                  }),
-                ),
-                Text('Подушка: ${emgPct.round()}%'),
-                Slider(
-                  value: emgPct,
-                  min: 0,
-                  max: 100,
-                  divisions: 20,
-                  onChanged: (v) => setState(() {
-                    emgPct = v;
-                    if (mainPct + emgPct > 100) mainPct = 100 - emgPct;
-                  }),
-                ),
-                Text(
-                  'На жизнь / расходы: ${expPct.round()}%',
-                  style: Theme.of(ctx).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 14),
-                FilledButton(
-                  onPressed: () async {
-                    await controller.updateSettings(
-                      controller.settings.copyWith(
-                        splitMainGoalPct: mainPct.round(),
-                        splitEmergencyPct: emgPct.round(),
-                        splitExpensesPct: expPct.round(),
-                      ),
-                      status: 'Правило обновлено',
-                    );
-                    if (ctx.mounted) Navigator.of(ctx).pop();
-                  },
-                  child: const Text('Сохранить'),
-                ),
-              ],
-            ),
-          );
-        },
+      builder: (_) => _AutoSplitSheet(controller: controller),
+    );
+  }
+
+  Future<void> _changePrimaryCurrency(
+    BuildContext context,
+    AppCurrency nextCur,
+  ) async {
+    final current = controller.settings.primaryCurrency;
+    if (nextCur == current) return;
+
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: Text('Сменить валюту на ${nextCur.code}?'),
+        content: Text(
+          'Как поступить с уже введёнными ставками, сменами и шаблонами в ${current.code}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dlgCtx).pop(),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dlgCtx).pop('keep'),
+            child: const Text('Оставить числа как есть'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dlgCtx).pop('convert'),
+            child: const Text('Пересчитать суммы по курсу'),
+          ),
+        ],
       ),
+    );
+    if (action == null) return;
+    await controller.setPrimaryCurrency(
+      nextCur,
+      convertExisting: action == 'convert',
     );
   }
 
@@ -479,7 +317,7 @@ class SettingsScreen extends StatelessWidget {
                       DropdownMenuItem(value: cur, child: Text(cur.code)),
                   ],
                   onChanged: (v) {
-                    if (v != null) controller.setPrimaryCurrency(v);
+                    if (v != null) _changePrimaryCurrency(context, v);
                   },
                 ),
               ),
@@ -563,7 +401,7 @@ class SettingsScreen extends StatelessWidget {
                         minute: s.reminderMinute,
                       ),
                     );
-                    if (picked != null) {
+                    if (picked != null && context.mounted) {
                       await controller.setReminderTime(picked.hour, picked.minute);
                     }
                   },
@@ -582,9 +420,11 @@ class SettingsScreen extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showOnboardingSheet(
                   context,
+                  controller: controller,
                   onComplete: () => controller.setOnboardingDone(true),
                   onQuickAutoFill: () =>
                       showAutoFillSheet(context, controller: controller),
+                  onOpenCalendar: () => onNavigateTab?.call(1),
                 ),
               ),
               _Div(c),
@@ -718,6 +558,394 @@ class _BadgeIcon extends StatelessWidget {
         borderRadius: BorderRadius.circular(11),
       ),
       child: Icon(icon, size: 19, color: fg),
+    );
+  }
+}
+
+class _ExportBackupDialog extends StatefulWidget {
+  const _ExportBackupDialog();
+
+  @override
+  State<_ExportBackupDialog> createState() => _ExportBackupDialogState();
+}
+
+class _ExportBackupDialogState extends State<_ExportBackupDialog> {
+  final TextEditingController _passCtrl = TextEditingController();
+  final TextEditingController _confirmCtrl = TextEditingController();
+  String? _err;
+
+  @override
+  void dispose() {
+    _passCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final p1 = _passCtrl.text;
+    final p2 = _confirmCtrl.text;
+    if (p1.length < 6) {
+      setState(() => _err = 'Минимум 6 символов.');
+      return;
+    }
+    if (p1 != p2) {
+      setState(() => _err = 'Пароли не совпадают.');
+      return;
+    }
+    Navigator.of(context).pop(p1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Зашифрованная копия'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Придумайте пароль (минимум 6 символов). Файл .ritm.json будет зашифрован по стандарту AES-256-GCM (PBKDF2-HMAC-SHA256) — без пароля его никто не откроет.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Пароль'),
+              onChanged: (_) {
+                if (_err != null) setState(() => _err = null);
+              },
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _confirmCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Повторите пароль'),
+              onChanged: (_) {
+                if (_err != null) setState(() => _err = null);
+              },
+            ),
+            if (_err != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _err!,
+                style: TextStyle(color: context.ritm.danger, fontSize: 12.5),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Зашифровать и сохранить'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ImportBackupDialog extends StatefulWidget {
+  const _ImportBackupDialog({required this.controller});
+  final AppController controller;
+
+  @override
+  State<_ImportBackupDialog> createState() => _ImportBackupDialogState();
+}
+
+class _ImportBackupDialogState extends State<_ImportBackupDialog> {
+  final TextEditingController _textCtrl = TextEditingController();
+  final TextEditingController _passCtrl = TextEditingController();
+  bool _needsPassword = false;
+  bool _busy = false;
+  String? _err;
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final raw = _textCtrl.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _err = 'Вставьте содержимое резервной копии.');
+      return;
+    }
+    final isEnc = widget.controller.isEncryptedBackup(raw);
+    if (isEnc && _passCtrl.text.isEmpty) {
+      setState(() {
+        _needsPassword = true;
+        _err = 'Введите пароль для расшифровки.';
+      });
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _err = null;
+    });
+    try {
+      await widget.controller.importBackupJson(
+        raw,
+        password: isEnc ? _passCtrl.text : null,
+      );
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _err = e is FormatException
+              ? e.message
+              : 'Не удалось прочитать копию.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Импорт резервной копии'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _textCtrl,
+              maxLines: 5,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                hintText: 'Вставьте зашифрованную копию Ritm...',
+              ),
+              onChanged: (val) {
+                final enc = val.contains('"ritm-backup-enc"');
+                if (enc != _needsPassword || _err != null) {
+                  setState(() {
+                    _needsPassword = enc;
+                    _err = null;
+                  });
+                }
+              },
+            ),
+            if (_needsPassword) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: _passCtrl,
+                obscureText: true,
+                enabled: !_busy,
+                decoration: const InputDecoration(
+                  labelText: 'Пароль от резервной копии',
+                ),
+                onChanged: (_) {
+                  if (_err != null) setState(() => _err = null);
+                },
+              ),
+            ],
+            if (_err != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _err!,
+                style: TextStyle(color: context.ritm.danger, fontSize: 12.5),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _submit,
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Восстановить'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ConfirmClearAllDialog extends StatefulWidget {
+  const _ConfirmClearAllDialog({required this.controller});
+  final AppController controller;
+
+  @override
+  State<_ConfirmClearAllDialog> createState() => _ConfirmClearAllDialogState();
+}
+
+class _ConfirmClearAllDialogState extends State<_ConfirmClearAllDialog> {
+  bool _busy = false;
+
+  Future<void> _clear() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.controller.clearAllData();
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    return AlertDialog(
+      title: const Text('Удалить все данные?'),
+      content: const Text(
+        'Будут безвозвратно удалены все смены, цели, расходы, шаблоны, курсы и настройки на этом устройстве.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: c.danger,
+            foregroundColor: c.onDanger,
+          ),
+          onPressed: _busy ? null : _clear,
+          child: _busy
+              ? SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: c.onDanger,
+                  ),
+                )
+              : const Text('Удалить всё'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AutoSplitSheet extends StatefulWidget {
+  const _AutoSplitSheet({required this.controller});
+  final AppController controller;
+
+  @override
+  State<_AutoSplitSheet> createState() => _AutoSplitSheetState();
+}
+
+class _AutoSplitSheetState extends State<_AutoSplitSheet> {
+  late double _mainPct;
+  late double _emgPct;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _mainPct = widget.controller.settings.splitMainGoalPct.clamp(0, 100).toDouble();
+    _emgPct = widget.controller.settings.splitEmergencyPct
+        .clamp(0, 100 - _mainPct.round())
+        .toDouble();
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final mainRounded = _mainPct.round().clamp(0, 100);
+    final emgRounded = _emgPct.round().clamp(0, 100 - mainRounded);
+    final expRounded = (100 - mainRounded - emgRounded).clamp(0, 100);
+    try {
+      await widget.controller.updateSettings(
+        widget.controller.settings.copyWith(
+          splitMainGoalPct: mainRounded,
+          splitEmergencyPct: emgRounded,
+          splitExpensesPct: expRounded,
+        ),
+        status: 'Правило обновлено',
+      );
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final expPct = (100 - _mainPct - _emgPct).clamp(0, 100);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        sheetBottomPadding(context, min: 20),
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Автораспределение дохода',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                const InfoHelpButton(topic: HelpTopic.autoSplit),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text('Главная цель: ${_mainPct.round()}%'),
+            Slider(
+              value: _mainPct,
+              min: 0,
+              max: 100,
+              divisions: 20,
+              onChanged: (v) => setState(() {
+                _mainPct = v.clamp(0.0, 100.0);
+                if (_mainPct + _emgPct > 100) _emgPct = 100 - _mainPct;
+              }),
+            ),
+            Text('Подушка: ${_emgPct.round()}%'),
+            Slider(
+              value: _emgPct,
+              min: 0,
+              max: 100,
+              divisions: 20,
+              onChanged: (v) => setState(() {
+                _emgPct = v.clamp(0.0, 100.0);
+                if (_mainPct + _emgPct > 100) _mainPct = 100 - _emgPct;
+              }),
+            ),
+            Text(
+              'На жизнь / расходы: ${expPct.round()}%',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 14),
+            FilledButton(
+              onPressed: _busy ? null : _save,
+              child: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Сохранить'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

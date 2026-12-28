@@ -51,14 +51,28 @@ class ShiftTemplate {
     'default_income': defaultIncome,
   };
 
-  factory ShiftTemplate.fromMap(Map<String, dynamic> map) => ShiftTemplate(
-    id: map['id'].toString(),
-    name: (map['name'] ?? 'Смена').toString(),
-    type: ShiftType.fromId(map['type']?.toString()),
-    startTime: (map['start_time'] ?? '08:00').toString(),
-    endTime: (map['end_time'] ?? '20:00').toString(),
-    defaultIncome: (map['default_income'] as num?)?.toDouble() ?? 0.0,
-  );
+  factory ShiftTemplate.fromMap(Map<String, dynamic> map) {
+    final rawId = map['id'];
+    final id = rawId == null ? '' : rawId.toString().trim();
+    if (id.isEmpty) {
+      throw const FormatException('У шаблона отсутствует идентификатор.');
+    }
+    final rawIncome = map['default_income'];
+    final parsedIncome = rawIncome is num
+        ? rawIncome.toDouble()
+        : double.tryParse(rawIncome?.toString() ?? '');
+    return ShiftTemplate(
+      id: id,
+      name: (map['name'] ?? 'Смена').toString(),
+      type: ShiftType.fromId(map['type']?.toString()),
+      startTime: (map['start_time'] ?? '08:00').toString(),
+      endTime: (map['end_time'] ?? '20:00').toString(),
+      defaultIncome:
+          (parsedIncome != null && parsedIncome.isFinite && parsedIncome >= 0)
+              ? parsedIncome
+              : 0.0,
+    );
+  }
 
   static List<ShiftTemplate> defaults() => const [
     ShiftTemplate(

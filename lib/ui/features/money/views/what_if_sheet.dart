@@ -38,6 +38,7 @@ class _WhatIfBody extends StatefulWidget {
 
 class _WhatIfBodyState extends State<_WhatIfBody> {
   double _multiplier = 1.25;
+  bool _busy = false;
 
   @override
   Widget build(BuildContext context) {
@@ -45,17 +46,20 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
     final ctrl = widget.controller;
     final goal = widget.goal;
     final cur = ctrl.activeCurrency;
+    final remaining = ctrl.convertToActive(goal.remainingAmount, goal.currency);
     final req = FinanceCalculator.requiredForGoal(
       goal,
       displayCurrency: cur,
       rates: ctrl.rates,
     );
-    final baseDaily = math.max(1.0, req.daily);
+    final isDone = goal.isCompleted || remaining <= 0 || req.daily <= 0;
+    final baseDaily = isDone ? 0.0 : req.daily;
     final newDaily = baseDaily * _multiplier;
-    final remaining = ctrl.convertToActive(goal.remainingAmount, goal.currency);
     final currentDays = goal.daysLeft();
-    final newDays = math.max(1, (remaining / newDaily).ceil());
-    final savedDays = math.max(0, currentDays - newDays);
+    final newDays = isDone || newDaily <= 0
+        ? 0
+        : math.max(1, (remaining / newDaily).ceil());
+    final savedDays = isDone ? 0 : math.max(0, currentDays - newDays);
     final newDeadline = DateTime.now().add(Duration(days: newDays));
 
     return Padding(
@@ -65,80 +69,112 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
         20,
         sheetBottomPadding(context, min: 20),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Что если ускорить «${goal.title}»?',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Подвиньте ползунок и посмотрите, на сколько дней раньше цель закроется.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: c.goldContainer,
-              borderRadius: BorderRadius.circular(18),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Что если ускорить «${goal.title}»?',
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-            child: Column(
-              children: [
-                Text(
-                  savedDays > 0
-                      ? 'Быстрее на ${AppFormatters.daysRu(savedDays)}'
-                      : 'Текущий темп',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: c.gold,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${AppFormatters.money(newDaily, cur)}/день · готово ${AppFormatters.date(newDeadline)}',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: c.textPrimary,
-                  ),
-                ),
-              ],
+            const SizedBox(height: 6),
+            Text(
+              isDone
+                  ? 'Эта цель уже выполнена — ускорять её больше не нужно.'
+                  : 'Подвиньте ползунок и посмотрите, на сколько дней раньше цель закроется.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-          ),
-          const SizedBox(height: 12),
-          Slider(
-            value: _multiplier,
-            min: 1.0,
-            max: 2.5,
-            divisions: 15,
-            activeColor: c.goldBar,
-            label: '${(_multiplier * 100).round()}%',
-            onChanged: (v) => setState(() => _multiplier = v),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('100% (как сейчас)', style: Theme.of(context).textTheme.bodySmall),
-              Text('250% (рывок)', style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: c.goldContainer,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                children: [
+                  Text(
+                    isDone
+                        ? 'Цель достигнута!'
+                        : (savedDays > 0
+                            ? 'Быстрее на ${AppFormatters.daysRu(savedDays)}'
+                            : 'Текущий темп'),
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: c.gold,
+                    ),
+                  ),
+                  if (!isDone) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${AppFormatters.money(newDaily, cur)}/день · готово ${AppFormatters.date(newDeadline)}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: c.textPrimary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (!isDone) ...[
+              const SizedBox(height: 12),
+              Slider(
+                value: _multiplier,
+                min: 1.0,
+                max: 2.5,
+                divisions: 15,
+                activeColor: c.goldBar,
+                label: '${(_multiplier * 100).round()}%',
+                onChanged: (v) => setState(() => _multiplier = v),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '100% (как сейчас)',
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      '250% (рывок)',
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
             ],
-          ),
-          const SizedBox(height: 18),
-          FilledButton(
-            onPressed: savedDays <= 0
-                ? () => Navigator.of(context).pop()
-                : () async {
-                    await ctrl.saveGoal(goal.copyWith(deadline: newDeadline));
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
-            child: Text(
-              savedDays <= 0 ? 'Закрыть' : 'Применить новую дату',
+            const SizedBox(height: 18),
+            FilledButton(
+              onPressed: _busy
+                  ? null
+                  : (isDone || savedDays <= 0
+                      ? () => Navigator.of(context).pop()
+                      : () async {
+                          setState(() => _busy = true);
+                          try {
+                            await ctrl.saveGoal(
+                              goal.copyWith(deadline: newDeadline),
+                            );
+                            if (context.mounted) Navigator.of(context).pop();
+                          } finally {
+                            if (mounted) setState(() => _busy = false);
+                          }
+                        }),
+              child: Text(
+                isDone || savedDays <= 0 ? 'Закрыть' : 'Применить новую дату',
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

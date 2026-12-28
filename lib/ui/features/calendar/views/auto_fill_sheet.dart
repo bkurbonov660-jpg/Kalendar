@@ -46,6 +46,8 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
   late DateTime _endDate;
   ShiftPatternPreset? _preset = ShiftPatternPreset.twoByTwo;
   bool _useCustom = false;
+  bool _skipConfirmed = true;
+  bool _busy = false;
   final List<ShiftType> _customCycle = [
     ShiftType.day,
     ShiftType.day,
@@ -63,9 +65,7 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
     _endDate = DateTime(m.year, m.month + 1, 0);
     final def = widget.controller.settings.defaultShiftIncome;
     _rateCtrl = TextEditingController(
-      text: def > 0
-          ? (def == def.roundToDouble() ? def.round().toString() : def.toString())
-          : '',
+      text: AppFormatters.editableNumber(def),
     );
   }
 
@@ -85,7 +85,7 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
       firstDate: DateTime(2020),
       lastDate: DateTime(2035),
     );
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
     setState(() {
       _error = null;
       if (isStart) {
@@ -100,6 +100,7 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
   }
 
   Future<void> _apply() async {
+    if (_busy) return;
     if (_endDate.isBefore(_startDate)) {
       setState(() => _error = 'Дата окончания не может быть раньше начала.');
       return;
@@ -109,8 +110,18 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
       return;
     }
 
-    final rate = AppFormatters.parseAmount(_rateCtrl.text) ?? 0.0;
-    final generated = ShiftCalculator.generatePattern(
+    final rawRate = _rateCtrl.text.trim();
+    double rate = 0.0;
+    if (rawRate.isNotEmpty) {
+      final parsed = AppFormatters.parseAmount(rawRate);
+      if (parsed == null) {
+        setState(() => _error = 'Введите корректную ставку (число ≥ 0).');
+        return;
+      }
+      rate = parsed;
+    }
+
+    final generatedAll = ShiftCalculator.generatePattern(
       start: _startDate,
       end: _endDate,
       sequence: _activeSequence,
@@ -119,26 +130,73 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
       default24hIncome: rate,
     );
 
-    if (rate > 0) {
-      await widget.controller.updateSettings(
-        widget.controller.settings.copyWith(defaultShiftIncome: rate),
+    final existingShifts = widget.controller.shifts;
+    final confirmedInRange = generatedAll
+        .where((s) => existingShifts[s.dateKey]?.isConfirmed == true)
+        .length;
+
+    final toSave = _skipConfirmed
+        ? generatedAll
+            .where((s) => existingShifts[s.dateKey]?.isConfirmed != true)
+            .toList()
+        : generatedAll;
+
+    if (!_skipConfirmed && confirmedInRange > 0) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) => AlertDialog(
+          title: const Text('Перезаписать закрытые смены?'),
+          content: Text(
+            'В выбранном периоде уже закрыто смен: $confirmedInRange. Они будут заменены новыми незакрытыми сменами (премии и заметки сотрутся).',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(true),
+              child: const Text('Перезаписать'),
+            ),
+          ],
+        ),
       );
+      if (proceed != true || !mounted) return;
     }
 
-    await widget.controller.saveShiftsBatch(
-      generated,
-      status: 'Заполнено дней: ${generated.length}',
-    );
-    if (mounted) Navigator.of(context).pop();
+    setState(() => _busy = true);
+    try {
+      if (rate > 0) {
+        await widget.controller.updateSettings(
+          widget.controller.settings.copyWith(defaultShiftIncome: rate),
+        );
+      }
+      if (toSave.isNotEmpty) {
+        await widget.controller.saveShiftsBatch(
+          toSave,
+          status: _skipConfirmed && confirmedInRange > 0
+              ? 'Заполнено: ${toSave.length} (закрытых пропущено: $confirmedInRange)'
+              : 'Заполнено дней: ${toSave.length}',
+        );
+      }
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
     final cur = widget.controller.settings.primaryCurrency;
-    final daysCount = _endDate.isBefore(_startDate)
-        ? 0
-        : _endDate.difference(_startDate).inDays + 1;
+    final startUtc = DateTime.utc(
+      _startDate.year,
+      _startDate.month,
+      _startDate.day,
+    );
+    final endUtc = DateTime.utc(_endDate.year, _endDate.month, _endDate.day);
+    final daysCount =
+        endUtc.isBefore(startUtc) ? 0 : endUtc.difference(startUtc).inDays + 1;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -201,6 +259,9 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
                 hintText: 'Например, 4500 (необязательно)',
                 prefixIcon: const Icon(Icons.payments_outlined, size: 20),
               ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
             ),
             const SizedBox(height: 16),
 
@@ -303,8 +364,21 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
 
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Не перезаписывать закрытые смены'),
+              subtitle: Text(
+                'Сохранит ваши уже подтверждённые смены и премии',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              value: _skipConfirmed,
+              activeThumbColor: c.primary,
+              onChanged: (v) => setState(() => _skipConfirmed = v),
+            ),
+
             if (_error != null) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               Text(
                 _error!,
                 style: TextStyle(
@@ -315,9 +389,9 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
               ),
             ],
 
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
             FilledButton.icon(
-              onPressed: _apply,
+              onPressed: _busy ? null : _apply,
               icon: const Icon(Icons.auto_awesome_rounded, size: 18),
               label: Text('Заполнить ($daysCount дн.)'),
             ),

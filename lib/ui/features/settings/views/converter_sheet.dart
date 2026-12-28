@@ -51,35 +51,11 @@ class _ConverterBodyState extends State<_ConverterBody> {
 
   void _editManualRate(AppCurrency cur) {
     if (cur == AppCurrency.rub) return;
-    final ctrl = TextEditingController(
-      text: widget.controller.rates.rateFor(cur).toStringAsFixed(4),
-    );
     showDialog<void>(
       context: context,
-      builder: (dlgCtx) => AlertDialog(
-        title: Text('Курс ${cur.code} к RUB'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(labelText: 'Сколько ₽ за 1 ${cur.code}'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dlgCtx).pop(),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final val = AppFormatters.parseAmount(ctrl.text);
-              if (val != null && val > 0) {
-                await widget.controller.setManualRate(cur, val);
-                if (mounted) setState(() {});
-              }
-              if (dlgCtx.mounted) Navigator.of(dlgCtx).pop();
-            },
-            child: const Text('Сохранить'),
-          ),
-        ],
+      builder: (dlgCtx) => _EditRateDialog(
+        controller: widget.controller,
+        currency: cur,
       ),
     );
   }
@@ -87,17 +63,14 @@ class _ConverterBodyState extends State<_ConverterBody> {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
-    final amount = AppFormatters.parseAmount(_amountCtrl.text) ?? 0.0;
-    final result = widget.controller.rates.convert(
-      amount,
-      from: _from,
-      to: _to,
-    );
 
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
         final rates = widget.controller.rates;
+        final amount = AppFormatters.parseAmount(_amountCtrl.text) ?? 0.0;
+        final result = rates.convert(amount, from: _from, to: _to);
+
         return Padding(
           padding: EdgeInsets.fromLTRB(
             20,
@@ -154,12 +127,16 @@ class _ConverterBodyState extends State<_ConverterBody> {
                     Expanded(
                       child: DropdownButtonFormField<AppCurrency>(
                         initialValue: _from,
+                        isExpanded: true,
                         decoration: const InputDecoration(labelText: 'Из'),
                         items: [
                           for (final cur in AppCurrency.values)
                             DropdownMenuItem(
                               value: cur,
-                              child: Text('${cur.flag} ${cur.code}'),
+                              child: Text(
+                                '${cur.flag} ${cur.code}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                         ],
                         onChanged: (v) {
@@ -179,12 +156,16 @@ class _ConverterBodyState extends State<_ConverterBody> {
                     Expanded(
                       child: DropdownButtonFormField<AppCurrency>(
                         initialValue: _to,
+                        isExpanded: true,
                         decoration: const InputDecoration(labelText: 'В'),
                         items: [
                           for (final cur in AppCurrency.values)
                             DropdownMenuItem(
                               value: cur,
-                              child: Text('${cur.flag} ${cur.code}'),
+                              child: Text(
+                                '${cur.flag} ${cur.code}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                         ],
                         onChanged: (v) {
@@ -203,18 +184,22 @@ class _ConverterBodyState extends State<_ConverterBody> {
                   ),
                   child: Column(
                     children: [
-                      Text(
-                        AppFormatters.money(result, _to, forceDecimals: true),
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w800,
-                          color: c.primary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          AppFormatters.money(result, _to, forceDecimals: true),
+                          style: TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w800,
+                            color: c.primary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
                       Text(
                         '1 ${_from.code} = ${AppFormatters.rate(rates.crossRate(_from, _to))} ${_to.code}',
                         style: Theme.of(context).textTheme.bodySmall,
+                        textAlign: TextAlign.center,
                       ),
                     ],
                   ),
@@ -231,7 +216,16 @@ class _ConverterBodyState extends State<_ConverterBody> {
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    title: Text('${cur.flag} ${cur.code} · ${cur.nameRu}'),
+                    title: Text(
+                      '${cur.flag} ${cur.code} · ${cur.nameRu}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: rates.isManual(cur)
+                        ? Text(
+                            'Задан вручную',
+                            style: TextStyle(fontSize: 11.5, color: c.gold),
+                          )
+                        : null,
                     trailing: TextButton.icon(
                       onPressed: () => _editManualRate(cur),
                       icon: const Icon(Icons.edit_outlined, size: 15),
@@ -248,6 +242,109 @@ class _ConverterBodyState extends State<_ConverterBody> {
           ),
         );
       },
+    );
+  }
+}
+
+class _EditRateDialog extends StatefulWidget {
+  const _EditRateDialog({required this.controller, required this.currency});
+
+  final AppController controller;
+  final AppCurrency currency;
+
+  @override
+  State<_EditRateDialog> createState() => _EditRateDialogState();
+}
+
+class _EditRateDialogState extends State<_EditRateDialog> {
+  late final TextEditingController _ctrl;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final raw = widget.controller.rates.rateFor(widget.currency);
+    final formatted = raw
+        .toStringAsFixed(6)
+        .replaceAll(RegExp(r'0+$'), '')
+        .replaceAll(RegExp(r'\.$'), '')
+        .replaceAll('.', ',');
+    _ctrl = TextEditingController(text: formatted);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    final val = AppFormatters.parseAmount(_ctrl.text);
+    if (val == null || !val.isFinite || val <= 0) {
+      setState(() => _error = 'Введите положительный курс.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.controller.setManualRate(widget.currency, val);
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'Не удалось сохранить курс.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cur = widget.currency;
+    return AlertDialog(
+      title: Text('Курс ${cur.code} к RUB'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _ctrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(labelText: 'Сколько ₽ за 1 ${cur.code}'),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(color: context.ritm.danger, fontSize: 12.5),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Сохранить'),
+        ),
+      ],
     );
   }
 }

@@ -83,14 +83,30 @@ class ExpenseItem {
     'is_paid': isPaid ? 1 : 0,
   };
 
-  factory ExpenseItem.fromMap(Map<String, dynamic> map) => ExpenseItem(
-    id: map['id'].toString(),
-    title: (map['title'] ?? '').toString(),
-    amount: (map['amount'] as num?)?.toDouble() ?? 0.0,
-    currency: AppCurrency.fromCode(map['currency']?.toString()),
-    category: ExpenseCategory.fromId(map['category']?.toString()),
-    isRecurring: (map['is_recurring'] ?? 0) == 1,
-    date: DateTime.tryParse(map['date']?.toString() ?? '') ?? DateTime.now(),
-    isPaid: (map['is_paid'] ?? 0) == 1,
-  );
+  static double _toNonNegFinite(dynamic raw) {
+    final v = raw is num ? raw.toDouble() : double.tryParse(raw?.toString() ?? '');
+    if (v == null || !v.isFinite || v < 0) return 0.0;
+    return v;
+  }
+
+  static bool _toBool(dynamic raw) =>
+      raw == true || raw == 1 || raw == '1' || raw == 'true';
+
+  factory ExpenseItem.fromMap(Map<String, dynamic> map) {
+    final rawId = map['id'];
+    final id = rawId == null ? '' : rawId.toString().trim();
+    if (id.isEmpty) {
+      throw const FormatException('У расхода отсутствует идентификатор.');
+    }
+    return ExpenseItem(
+      id: id,
+      title: (map['title'] ?? '').toString(),
+      amount: _toNonNegFinite(map['amount']),
+      currency: AppCurrency.fromCode(map['currency']?.toString()),
+      category: ExpenseCategory.fromId(map['category']?.toString()),
+      isRecurring: _toBool(map['is_recurring']),
+      date: DateTime.tryParse(map['date']?.toString() ?? '') ?? DateTime.now(),
+      isPaid: _toBool(map['is_paid']),
+    );
+  }
 }

@@ -100,8 +100,8 @@ class FinanceCalculator {
     required double netMonthlyNeeded,
     required double taxRate,
   }) {
-    if (netMonthlyNeeded <= 0) return 0.0;
-    final safeRate = taxRate.clamp(0.0, 0.85);
+    if (!netMonthlyNeeded.isFinite || netMonthlyNeeded <= 0) return 0.0;
+    final safeRate = taxRate.isFinite ? taxRate.clamp(0.0, 0.85) : 0.0;
     return netMonthlyNeeded / (1.0 - safeRate);
   }
 
@@ -116,7 +116,9 @@ class FinanceCalculator {
       from: goal.currency,
       to: displayCurrency,
     );
-    if (remaining <= 0) return (monthly: 0.0, weekly: 0.0, daily: 0.0);
+    if (!remaining.isFinite || remaining <= 0) {
+      return (monthly: 0.0, weekly: 0.0, daily: 0.0);
+    }
     final days = math.max(1, goal.daysLeft(from: now));
     final daily = remaining / days;
     final weekly = days < 7 ? remaining : daily * 7.0;
@@ -131,24 +133,31 @@ class FinanceCalculator {
     required int emergencyPct,
     required int expensesPct,
   }) {
-    final safeAmount = math.max(0.0, amount);
-    final sum = mainGoalPct + emergencyPct + expensesPct;
-    final nMain = sum > 0 ? mainGoalPct / sum : 0.5;
-    final nEmergency = sum > 0 ? emergencyPct / sum : 0.2;
-    final nExpenses = sum > 0 ? expensesPct / sum : 0.3;
+    final safeAmount = (!amount.isFinite || amount <= 0) ? 0.0 : amount;
+    final safeMain = math.max(0, mainGoalPct);
+    final safeEmergency = math.max(0, emergencyPct);
+    final safeExpenses = math.max(0, expensesPct);
+    final sum = safeMain + safeEmergency + safeExpenses;
+
+    final nMain = sum > 0 ? safeMain / sum : 0.5;
+    final nEmergency = sum > 0 ? safeEmergency / sum : 0.2;
 
     final mainAmt = safeAmount * nMain;
     final emergencyAmt = safeAmount * nEmergency;
     final expensesAmt = math.max(0.0, safeAmount - mainAmt - emergencyAmt);
+
+    final mainPct = (nMain * 100).round().clamp(0, 100);
+    final emPct = (nEmergency * 100).round().clamp(0, 100 - mainPct);
+    final expPct = math.max(0, 100 - mainPct - emPct);
 
     return IncomeSplitBreakdown(
       totalAmount: safeAmount,
       mainGoalAmount: mainAmt,
       emergencyAmount: emergencyAmt,
       expensesAmount: expensesAmt,
-      mainGoalPct: (nMain * 100).round(),
-      emergencyPct: (nEmergency * 100).round(),
-      expensesPct: (nExpenses * 100).round(),
+      mainGoalPct: mainPct,
+      emergencyPct: emPct,
+      expensesPct: expPct,
     );
   }
 
@@ -179,7 +188,7 @@ class FinanceCalculator {
     }
 
     final regularGoals = goals.where((g) => !g.isEmergencyFund).toList();
-    final emergencyGoal = goals.where((g) => g.isEmergencyFund).firstOrNull;
+    final emergencyGoals = goals.where((g) => g.isEmergencyFund).toList();
     final primaryGoal = regularGoals.where((g) => g.isPrimary).firstOrNull ??
         regularGoals.firstOrNull;
 
@@ -217,43 +226,48 @@ class FinanceCalculator {
       }
     }
 
+    final emergencyTargetFromGoals = emergencyGoals.fold<double>(
+      0.0,
+      (sum, g) =>
+          sum +
+          rates.convert(
+            g.targetAmount,
+            from: g.currency,
+            to: displayCurrency,
+          ),
+    );
+    final emergencySaved = emergencyGoals.fold<double>(
+      0.0,
+      (sum, g) =>
+          sum +
+          rates.convert(
+            g.savedAmount,
+            from: g.currency,
+            to: displayCurrency,
+          ),
+    );
+
     final hasActivePlan = regularGoals.isNotEmpty || recurringMonthly > 0;
     final hasCustomEmergency =
-        emergencyGoal != null && settings.emergencyUseCustomTarget;
+        emergencyGoals.isNotEmpty && settings.emergencyUseCustomTarget;
 
-    final recommendedEmergency = emergencyGoal == null
+    final recommendedEmergency = emergencyGoals.isEmpty
         ? (!hasActivePlan
               ? 0.0
               : recurringMonthly * settings.emergencyMonthsTarget)
         : (hasCustomEmergency
-              ? rates.convert(
-                  emergencyGoal.targetAmount,
-                  from: emergencyGoal.currency,
-                  to: displayCurrency,
-                )
+              ? emergencyTargetFromGoals
               : (recurringMonthly > 0
                     ? recurringMonthly * settings.emergencyMonthsTarget
-                    : rates.convert(
-                        emergencyGoal.targetAmount,
-                        from: emergencyGoal.currency,
-                        to: displayCurrency,
-                      )));
-
-    final emergencySaved = emergencyGoal != null
-        ? rates.convert(
-            emergencyGoal.savedAmount,
-            from: emergencyGoal.currency,
-            to: displayCurrency,
-          )
-        : 0.0;
+                    : emergencyTargetFromGoals));
 
     final emergencyRemaining =
         math.max(0.0, recommendedEmergency - emergencySaved);
     final emergencyMonths = math.max(1, settings.emergencyPlanMonths);
     final emergencySuggestedMonthly =
-        ((hasActivePlan || hasCustomEmergency) && emergencyRemaining > 0)
-        ? emergencyRemaining / emergencyMonths
-        : 0.0;
+        (recommendedEmergency > 0 && emergencyRemaining > 0)
+            ? emergencyRemaining / emergencyMonths
+            : 0.0;
     final emergencyIncludedMonthly =
         settings.includeEmergencyInPlan ? emergencySuggestedMonthly : 0.0;
 
@@ -271,7 +285,7 @@ class FinanceCalculator {
     int delayDays = 0;
     if (primaryGoal != null &&
         emergencySuggestedMonthly > 0 &&
-        primaryMonthly > 0 &&
+        primaryDaily > 0 &&
         !primaryGoal.isCompleted) {
       final remainingPrimary = rates.convert(
         primaryGoal.remainingAmount,
@@ -279,13 +293,17 @@ class FinanceCalculator {
         to: displayCurrency,
       );
       final currentDays = math.max(1, primaryGoal.daysLeft(from: refDate));
-      final reducedMonthly = math.max(
-        primaryMonthly * 0.2,
-        primaryMonthly - emergencySuggestedMonthly,
+      final emergencyDaily = emergencySuggestedMonthly / _daysPerMonth;
+      final reducedDaily = math.max(
+        primaryDaily * 0.2,
+        primaryDaily - emergencyDaily,
       );
-      final slowerDays =
-          (remainingPrimary / (reducedMonthly / _daysPerMonth)).ceil();
-      delayDays = math.max(0, slowerDays - currentDays);
+      if (reducedDaily > 0 && reducedDaily.isFinite) {
+        final slowerRaw = remainingPrimary / reducedDaily;
+        if (slowerRaw.isFinite) {
+          delayDays = math.max(0, slowerRaw.ceil() - currentDays);
+        }
+      }
     }
 
     return FinancialPlanSummary(
@@ -314,7 +332,8 @@ class FinanceCalculator {
   }
 
   static List<GoalMilestone> milestonesFor(double progress) {
-    final pct = (progress * 100).floor();
+    final safe = progress.isFinite ? progress : 0.0;
+    final pct = (safe * 100).floor();
     return [
       GoalMilestone(percent: 10, title: 'Старт', reached: pct >= 10),
       GoalMilestone(percent: 25, title: 'Четверть', reached: pct >= 25),
@@ -331,11 +350,12 @@ class FinanceCalculator {
   }) {
     final ref = now ?? DateTime.now();
     final today = DateTime(ref.year, ref.month, ref.day);
+    final todayUtc = DateTime.utc(ref.year, ref.month, ref.day);
     if (lastDate == null) return (streak: 1, date: today);
-    final last = DateTime(lastDate.year, lastDate.month, lastDate.day);
-    final diff = today.difference(last).inDays;
+    final lastUtc = DateTime.utc(lastDate.year, lastDate.month, lastDate.day);
+    final diff = todayUtc.difference(lastUtc).inDays;
     if (diff <= 0) return (streak: math.max(1, currentStreak), date: today);
-    if (diff == 1) return (streak: currentStreak + 1, date: today);
+    if (diff == 1) return (streak: math.max(0, currentStreak) + 1, date: today);
     return (streak: 1, date: today);
   }
 }

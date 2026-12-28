@@ -30,19 +30,28 @@ class FinancialGoal {
   final int sharePercent;
   final DateTime createdAt;
 
-  double get remainingAmount => math.max(0.0, targetAmount - savedAmount);
+  double get remainingAmount {
+    if (!targetAmount.isFinite || !savedAmount.isFinite) return 0.0;
+    return math.max(0.0, targetAmount - savedAmount);
+  }
 
   double get progress {
-    if (targetAmount <= 0) return 0.0;
+    if (!targetAmount.isFinite || !savedAmount.isFinite || targetAmount <= 0) {
+      return 0.0;
+    }
     return (savedAmount / targetAmount).clamp(0.0, 1.0);
   }
 
-  bool get isCompleted => targetAmount > 0 && savedAmount >= targetAmount;
+  bool get isCompleted =>
+      targetAmount.isFinite &&
+      savedAmount.isFinite &&
+      targetAmount > 0 &&
+      savedAmount >= targetAmount;
 
   int daysLeft({DateTime? from}) {
     final ref = from ?? DateTime.now();
-    final today = DateTime(ref.year, ref.month, ref.day);
-    final end = DateTime(deadline.year, deadline.month, deadline.day);
+    final today = DateTime.utc(ref.year, ref.month, ref.day);
+    final end = DateTime.utc(deadline.year, deadline.month, deadline.day);
     return math.max(1, end.difference(today).inDays);
   }
 
@@ -83,19 +92,40 @@ class FinancialGoal {
     'created_at': createdAt.toIso8601String(),
   };
 
-  factory FinancialGoal.fromMap(Map<String, dynamic> map) => FinancialGoal(
-    id: map['id'].toString(),
-    title: (map['title'] ?? '').toString(),
-    targetAmount: (map['target_amount'] as num?)?.toDouble() ?? 0.0,
-    savedAmount: (map['saved_amount'] as num?)?.toDouble() ?? 0.0,
-    currency: AppCurrency.fromCode(map['currency']?.toString()),
-    deadline:
-        DateTime.tryParse(map['deadline']?.toString() ?? '') ??
-        DateTime.now().add(const Duration(days: 180)),
-    isPrimary: (map['is_primary'] ?? 0) == 1,
-    isEmergencyFund: (map['is_emergency_fund'] ?? 0) == 1,
-    sharePercent: (map['share_percent'] as num?)?.toInt() ?? 0,
-    createdAt:
-        DateTime.tryParse(map['created_at']?.toString() ?? '') ?? DateTime.now(),
-  );
+  static double _toNonNegFinite(dynamic raw) {
+    final v = raw is num ? raw.toDouble() : double.tryParse(raw?.toString() ?? '');
+    if (v == null || !v.isFinite || v < 0) return 0.0;
+    return v;
+  }
+
+  static bool _toBool(dynamic raw) =>
+      raw == true || raw == 1 || raw == '1' || raw == 'true';
+
+  factory FinancialGoal.fromMap(Map<String, dynamic> map) {
+    final rawId = map['id'];
+    final id = rawId == null ? '' : rawId.toString().trim();
+    if (id.isEmpty) {
+      throw const FormatException('У цели отсутствует идентификатор.');
+    }
+    final rawShare = map['share_percent'];
+    final share = rawShare is num
+        ? rawShare.toInt()
+        : (int.tryParse(rawShare?.toString() ?? '') ?? 0);
+    return FinancialGoal(
+      id: id,
+      title: (map['title'] ?? '').toString(),
+      targetAmount: _toNonNegFinite(map['target_amount']),
+      savedAmount: _toNonNegFinite(map['saved_amount']),
+      currency: AppCurrency.fromCode(map['currency']?.toString()),
+      deadline:
+          DateTime.tryParse(map['deadline']?.toString() ?? '') ??
+          DateTime.now().add(const Duration(days: 180)),
+      isPrimary: _toBool(map['is_primary']),
+      isEmergencyFund: _toBool(map['is_emergency_fund']),
+      sharePercent: share.clamp(0, 100),
+      createdAt:
+          DateTime.tryParse(map['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
 }

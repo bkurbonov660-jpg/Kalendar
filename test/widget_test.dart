@@ -16,18 +16,23 @@ import 'package:ritm/main.dart';
 import 'package:ritm/ui/core/app_controller.dart';
 
 class _InMemoryRepository extends RitmRepository {
-  _InMemoryRepository({bool onboardingDone = true})
-    : _settings = AppSettings(onboardingDone: onboardingDone),
-      super(
-        databaseService: LocalDatabaseService(
-          inMemory: true,
-          encryptionService: EncryptionService(
-            inMemoryKeyBytes: EncryptionService.generateTestKey(),
-          ),
-        ),
-        currencyApiService: CurrencyApiService(),
-        notificationService: NotificationService(),
-      );
+  _InMemoryRepository({
+    bool onboardingDone = true,
+    ThemeMode themeMode = ThemeMode.dark,
+  }) : _settings = AppSettings(
+         onboardingDone: onboardingDone,
+         themeMode: themeMode,
+       ),
+       super(
+         databaseService: LocalDatabaseService(
+           inMemory: true,
+           encryptionService: EncryptionService(
+             inMemoryKeyBytes: EncryptionService.generateTestKey(),
+           ),
+         ),
+         currencyApiService: CurrencyApiService(),
+         notificationService: NotificationService(),
+       );
 
   final Map<String, Shift> _shifts = {};
   final List<FinancialGoal> _goals = [];
@@ -164,5 +169,84 @@ void main() {
 
     final ex = tester.takeException();
     expect(ex, isNull, reason: ex?.toString());
+  });
+
+  testWidgets('Onboarding and all 4 tabs fit cleanly at 320dp in light theme', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(640, 1280);
+    tester.view.devicePixelRatio = 2.0; // 320 x 640 logical dp
+    addTearDown(tester.view.reset);
+
+    final repo = _InMemoryRepository(
+      onboardingDone: false,
+      themeMode: ThemeMode.light,
+    );
+    final controller = AppController(repository: repo);
+    await controller.initialize(autoRefreshRates: false);
+
+    await tester.pumpWidget(RitmApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Шаг 1 из 3'), findsOneWidget);
+    await tester.tap(find.text('Дальше'));
+    await tester.pumpAndSettle();
+    expect(find.text('Шаг 2 из 3'), findsOneWidget);
+    await tester.tap(find.text('Дальше'));
+    await tester.pumpAndSettle();
+    expect(find.text('Шаг 3 из 3'), findsOneWidget);
+    await tester.tap(find.text('Начать работу'));
+    await tester.pumpAndSettle();
+
+    expect(controller.settings.onboardingDone, isTrue);
+
+    for (final label in ['Календарь', 'Деньги', 'Ещё', 'Сегодня']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      final ex = tester.takeException();
+      expect(ex, isNull, reason: 'Exception on tab $label: $ex');
+    }
+  });
+
+  test('confirmAndCloseShift splits income and reopenShift reverses it cleanly', () async {
+    final repo = _InMemoryRepository();
+    final controller = AppController(repository: repo);
+    await controller.initialize(autoRefreshRates: false);
+
+    await controller.saveGoal(
+      FinancialGoal(
+        id: 'goal_laptop',
+        title: 'Ноутбук',
+        targetAmount: 100000,
+        savedAmount: 10000,
+        currency: AppCurrency.rub,
+        deadline: DateTime(2027, 6, 1),
+        isPrimary: true,
+        createdAt: DateTime(2026, 12, 1),
+      ),
+    );
+    const shift = Shift(
+      dateKey: '2026-12-10',
+      type: ShiftType.day,
+      income: 5000,
+    );
+    await controller.saveShift(shift);
+
+    // Default split: 50% main goal (2500), 20% emergency (1000), 30% expenses.
+    await controller.confirmAndCloseShift(shift);
+    expect(controller.primaryGoal?.savedAmount, closeTo(12500, 0.01));
+    expect(controller.emergencyGoal?.savedAmount, closeTo(1000, 0.01));
+    expect(controller.shifts['2026-12-10']?.isConfirmed, isTrue);
+
+    // Duplicate close attempt must not double-credit.
+    await controller.confirmAndCloseShift(controller.shifts['2026-12-10']!);
+    expect(controller.primaryGoal?.savedAmount, closeTo(12500, 0.01));
+
+    // Reopening must reverse applied split cleanly.
+    await controller.reopenShift(controller.shifts['2026-12-10']!);
+    expect(controller.primaryGoal?.savedAmount, closeTo(10000, 0.01));
+    expect(controller.emergencyGoal?.savedAmount, closeTo(0, 0.01));
+    expect(controller.shifts['2026-12-10']?.isConfirmed, isFalse);
+    expect(controller.shifts['2026-12-10']?.hasAppliedSplit, isFalse);
   });
 }

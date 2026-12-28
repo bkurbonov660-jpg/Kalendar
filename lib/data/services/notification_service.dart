@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -16,26 +17,40 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+  Future<void>? _initFuture;
 
-  Future<void> initialize() async {
+  Future<void> initialize() => _initFuture ??= _doInitialize();
+
+  Future<void> _doInitialize() async {
     if (_initialized || kIsWeb) return;
     try {
       tz_data.initializeTimeZones();
+      try {
+        final info = await FlutterTimezone.getLocalTimezone();
+        tz.setLocalLocation(tz.getLocation(info.identifier));
+      } catch (_) {
+        // Keep default tz.local if platform timezone lookup is unavailable.
+      }
       const androidSettings =
-          AndroidInitializationSettings('@mipmap/ic_launcher');
+          AndroidInitializationSettings('ic_stat_ritm');
       const darwinSettings = DarwinInitializationSettings(
         requestAlertPermission: false,
         requestBadgePermission: false,
         requestSoundPermission: false,
       );
+      const linuxSettings = LinuxInitializationSettings(
+        defaultActionName: 'Открыть',
+      );
       const settings = InitializationSettings(
         android: androidSettings,
         iOS: darwinSettings,
+        macOS: darwinSettings,
+        linux: linuxSettings,
       );
       await _plugin.initialize(settings: settings);
       _initialized = true;
     } catch (_) {
-      // Optional on unsupported hosts/tests.
+      _initFuture = null;
     }
   }
 
@@ -46,7 +61,7 @@ class NotificationService {
       final android = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       if (android != null) {
-        return await android.requestNotificationsPermission() ?? true;
+        return await android.requestNotificationsPermission() ?? false;
       }
       final ios = _plugin.resolvePlatformSpecificImplementation<
           IOSFlutterLocalNotificationsPlugin>();
@@ -64,25 +79,35 @@ class NotificationService {
     }
   }
 
-  Future<void> scheduleDailyReminder({
+  Future<bool> scheduleDailyReminder({
     required int hour,
     required int minute,
     required String body,
   }) async {
-    if (kIsWeb) return;
+    if (kIsWeb) return false;
     try {
       await initialize();
+      if (!_initialized) return false;
+      final safeHour = hour.clamp(0, 23);
+      final safeMinute = minute.clamp(0, 59);
       final now = tz.TZDateTime.now(tz.local);
       var scheduled = tz.TZDateTime(
         tz.local,
         now.year,
         now.month,
         now.day,
-        hour,
-        minute,
+        safeHour,
+        safeMinute,
       );
-      if (scheduled.isBefore(now)) {
-        scheduled = scheduled.add(const Duration(days: 1));
+      if (!scheduled.isAfter(now)) {
+        scheduled = tz.TZDateTime(
+          tz.local,
+          now.year,
+          now.month,
+          now.day + 1,
+          safeHour,
+          safeMinute,
+        );
       }
 
       const details = NotificationDetails(
@@ -90,6 +115,7 @@ class NotificationService {
           _channelId,
           _channelName,
           channelDescription: _channelDescription,
+          icon: 'ic_stat_ritm',
           importance: Importance.defaultImportance,
           priority: Priority.defaultPriority,
         ),
@@ -105,8 +131,9 @@ class NotificationService {
         body: body,
         matchDateTimeComponents: DateTimeComponents.time,
       );
+      return true;
     } catch (_) {
-      // Ignore safely on unsupported hosts.
+      return false;
     }
   }
 
@@ -114,6 +141,7 @@ class NotificationService {
     if (kIsWeb) return;
     try {
       await initialize();
+      if (!_initialized) return;
       await _plugin.cancel(id: _dailyReminderId);
     } catch (_) {
       // Ignore safely.

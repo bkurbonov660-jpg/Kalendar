@@ -27,13 +27,13 @@ class GoalsTab extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
       children: [
         // Emergency fund cushion card
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: c.goldContainer,
-            borderRadius: BorderRadius.circular(22),
-          ),
-          child: Column(
+        Material(
+          color: c.goldContainer,
+          borderRadius: BorderRadius.circular(22),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
@@ -101,7 +101,26 @@ class GoalsTab extends StatelessWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'Учитывать в общем плане месяца',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: c.textPrimary,
+                  ),
+                ),
+                value: controller.settings.includeEmergencyInPlan,
+                activeThumbColor: c.goldBar,
+                onChanged: (v) => controller.updateSettings(
+                  controller.settings.copyWith(includeEmergencyInPlan: v),
+                ),
+              ),
             ],
+          ),
           ),
         ),
         const SizedBox(height: 16),
@@ -295,11 +314,13 @@ class GoalsTab extends StatelessWidget {
                                 backgroundColor: c.goldContainer,
                                 foregroundColor: c.gold,
                               ),
-                              onPressed: () => showWhatIfSheet(
-                                context,
-                                controller: controller,
-                                goal: g,
-                              ),
+                              onPressed: g.isCompleted
+                                  ? null
+                                  : () => showWhatIfSheet(
+                                      context,
+                                      controller: controller,
+                                      goal: g,
+                                    ),
                               icon: const Icon(Icons.bolt_rounded, size: 17),
                               label: const Text('Что если?'),
                             ),

@@ -3,7 +3,7 @@ import 'package:ritm/domain/calculators/shift_calculator.dart';
 import 'package:ritm/domain/models/shift.dart';
 
 void main() {
-  group('Shift duration and overnight handling', () {
+  group('Shift duration, strict date parsing, and serialization', () {
     test('night shift crossing midnight calculates 12 hours', () {
       const night = Shift(
         dateKey: '2026-12-10',
@@ -41,6 +41,33 @@ void main() {
       expect(off.durationHours, 0.0);
       expect(off.totalIncome, 0.0);
     });
+
+    test('parseDateKey rejects calendar rollover dates like 2026-02-31', () {
+      expect(Shift.parseDateKey('2026-02-31'), isNull);
+      expect(Shift.parseDateKey('2026-13-01'), isNull);
+      expect(Shift.parseDateKey('2026-12-28'), DateTime(2026, 12, 28));
+    });
+
+    test('reversible split metadata round-trips cleanly via toMap/fromMap', () {
+      const original = Shift(
+        dateKey: '2026-12-12',
+        type: ShiftType.day,
+        income: 5000,
+        isConfirmed: true,
+        appliedSplitGoalId: 'goal_1',
+        appliedSplitGoalAmount: 2500,
+        appliedSplitEmergencyId: 'emergency_fund_main',
+        appliedSplitEmergencyAmount: 1000,
+      );
+      expect(original.hasAppliedSplit, isTrue);
+      final restored = Shift.fromMap(original.toMap());
+      expect(restored.appliedSplitGoalId, 'goal_1');
+      expect(restored.appliedSplitGoalAmount, 2500);
+      expect(restored.appliedSplitEmergencyId, 'emergency_fund_main');
+      expect(restored.appliedSplitEmergencyAmount, 1000);
+      final cleared = restored.copyWith(clearAppliedSplit: true);
+      expect(cleared.hasAppliedSplit, isFalse);
+    });
   });
 
   group('ShiftCalculator', () {
@@ -73,29 +100,70 @@ void main() {
       expect(ShiftCalculator.weekdayLabels(7).first, 'ВС');
 
       final dec2026Mon = ShiftCalculator.buildMonthGrid(DateTime(2026, 12, 1), 1);
-      // Dec 1, 2026 is Tuesday -> index 1 when week starts Monday.
       expect(dec2026Mon[0], isNull);
       expect(dec2026Mon[1]?.day, 1);
 
       final dec2026Sun = ShiftCalculator.buildMonthGrid(DateTime(2026, 12, 1), 7);
-      // Dec 1, 2026 is Tuesday -> index 2 when week starts Sunday.
       expect(dec2026Sun[0], isNull);
       expect(dec2026Sun[1], isNull);
       expect(dec2026Sun[2]?.day, 1);
     });
 
-    test('statsForPeriod separates earnedIncome from plannedIncome', () {
+    test('nextShiftToClose returns oldest unconfirmed shift and skips future-start today shift', () {
+      final shifts = {
+        '2026-12-03': const Shift(
+          dateKey: '2026-12-03',
+          type: ShiftType.day,
+          income: 5000,
+          startTime: '08:00',
+        ),
+        '2026-12-01': const Shift(
+          dateKey: '2026-12-01',
+          type: ShiftType.day,
+          income: 4000,
+          startTime: '08:00',
+        ),
+        '2026-12-05': const Shift(
+          dateKey: '2026-12-05',
+          type: ShiftType.night,
+          income: 6000,
+          startTime: '20:00',
+        ),
+      };
+      // At 12:00 on Dec 5, oldest unconfirmed started shift is Dec 1.
+      expect(
+        ShiftCalculator.nextShiftToClose(
+          shifts,
+          now: DateTime(2026, 12, 5, 12, 0),
+        )?.dateKey,
+        '2026-12-01',
+      );
+      // Only a night shift starting at 20:00 today -> skipped at 12:00!
+      expect(
+        ShiftCalculator.nextShiftToClose(
+          {'2026-12-05': shifts['2026-12-05']!},
+          now: DateTime(2026, 12, 5, 12, 0),
+        ),
+        isNull,
+      );
+    });
+
+    test('statsForPeriod tracks confirmed breakdown and handles penalty-only / negative shifts', () {
       final shifts = {
         '2026-12-01': const Shift(
           dateKey: '2026-12-01',
           type: ShiftType.day,
           income: 5000,
+          bonus: 500,
+          overtime: 300,
+          penalty: 200,
           isConfirmed: true,
         ),
         '2026-12-02': const Shift(
           dateKey: '2026-12-02',
           type: ShiftType.day,
-          income: 7000,
+          income: 0,
+          penalty: 1000,
           isConfirmed: false,
         ),
       };
@@ -105,14 +173,41 @@ void main() {
         isYearView: false,
         now: DateTime(2026, 12, 3),
       );
-      expect(stats.earnedIncome, 5000);
-      expect(stats.plannedIncome, 7000);
-      expect(stats.confirmedShifts, 1);
-      expect(stats.pendingShifts, 1);
+      expect(stats.earnedIncome, 5600);
+      expect(stats.confirmedBaseIncome, 5000);
+      expect(stats.confirmedBonusIncome, 500);
+      expect(stats.confirmedOvertimeIncome, 300);
+      expect(stats.confirmedPenaltyAmount, 200);
+      expect(stats.plannedIncome, -1000);
+      expect(stats.totalIncome, 4600);
+      // Shift with explicit penalty is NOT treated as an unpriced future shift.
+      expect(stats.forecastIncome, 4600);
+    });
+
+    test('estimateDaysToGoal guards overflow, invalid percent, and non-finite inputs', () {
       expect(
-        ShiftCalculator.nextShiftToClose(shifts, now: DateTime(2026, 12, 3))
-            ?.dateKey,
-        '2026-12-02',
+        ShiftCalculator.estimateDaysToGoal(
+          remaining: 10000,
+          recent30DayIncome: 30000,
+          sharePercent: 10,
+        ),
+        100,
+      );
+      expect(
+        ShiftCalculator.estimateDaysToGoal(
+          remaining: double.infinity,
+          recent30DayIncome: 30000,
+          sharePercent: 50,
+        ),
+        isNull,
+      );
+      expect(
+        ShiftCalculator.estimateDaysToGoal(
+          remaining: 1000,
+          recent30DayIncome: 30000,
+          sharePercent: 200, // clamped to 100%
+        ),
+        1,
       );
     });
   });
