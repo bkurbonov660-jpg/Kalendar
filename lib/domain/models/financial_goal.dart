@@ -49,10 +49,27 @@ class FinancialGoal {
       savedAmount >= targetAmount;
 
   int daysLeft({DateTime? from}) {
-    final ref = from ?? DateTime.now();
+    final ref = (from ?? DateTime.now()).toLocal();
+    final localDeadline = deadline.toLocal();
     final today = DateTime.utc(ref.year, ref.month, ref.day);
-    final end = DateTime.utc(deadline.year, deadline.month, deadline.day);
+    final end = DateTime.utc(
+      localDeadline.year,
+      localDeadline.month,
+      localDeadline.day,
+    );
     return math.max(1, end.difference(today).inDays);
+  }
+
+  bool isOverdue({DateTime? from}) {
+    final ref = (from ?? DateTime.now()).toLocal();
+    final localDeadline = deadline.toLocal();
+    final today = DateTime.utc(ref.year, ref.month, ref.day);
+    final end = DateTime.utc(
+      localDeadline.year,
+      localDeadline.month,
+      localDeadline.day,
+    );
+    return end.isBefore(today);
   }
 
   FinancialGoal copyWith({
@@ -109,7 +126,7 @@ class FinancialGoal {
     }
     final rawShare = map['share_percent'];
     final share = rawShare is num
-        ? rawShare.toInt()
+        ? (rawShare.isFinite ? rawShare.toInt() : 0)
         : (int.tryParse(rawShare?.toString() ?? '') ?? 0);
     return FinancialGoal(
       id: id,

@@ -142,8 +142,17 @@ class Shift {
   double get durationHours {
     if (type == ShiftType.off) return 0.0;
     if (type == ShiftType.fullDay) return 24.0;
-    final startMins = _parseMinutes(startTime);
-    var endMins = _parseMinutes(endTime);
+    final startHm =
+        _parseHourMinuteOrNull(startTime) ??
+        _parseHourMinuteOrNull(type.defaultStart) ??
+        (8, 0);
+    final endHm =
+        _parseHourMinuteOrNull(endTime) ??
+        _parseHourMinuteOrNull(type.defaultEnd) ??
+        (20, 0);
+    final startMins = startHm.$1 * 60 + startHm.$2;
+    var endMins = endHm.$1 * 60 + endHm.$2;
+    if (startMins == 0 && endMins == 0) return 0.0;
     if (endMins <= startMins) {
       endMins += 24 * 60;
     }
@@ -160,15 +169,34 @@ class Shift {
   DateTime? get startDateTime {
     final d = date;
     if (d == null || type == ShiftType.off) return null;
-    final parts = _parseHourMinute(startTime);
+    final parts =
+        _parseHourMinuteOrNull(startTime) ??
+        _parseHourMinuteOrNull(type.defaultStart) ??
+        (8, 0);
     return DateTime(d.year, d.month, d.day, parts.$1, parts.$2);
   }
 
   DateTime? get endDateTime {
-    final start = startDateTime;
-    if (start == null) return null;
-    final mins = (durationHours * 60).round();
-    return start.add(Duration(minutes: mins));
+    final d = date;
+    if (d == null || type == ShiftType.off) return null;
+    final startHm =
+        _parseHourMinuteOrNull(startTime) ??
+        _parseHourMinuteOrNull(type.defaultStart) ??
+        (8, 0);
+    if (type == ShiftType.fullDay) {
+      return DateTime(d.year, d.month, d.day + 1, startHm.$1, startHm.$2);
+    }
+    final endHm =
+        _parseHourMinuteOrNull(endTime) ??
+        _parseHourMinuteOrNull(type.defaultEnd) ??
+        (20, 0);
+    final startMins = startHm.$1 * 60 + startHm.$2;
+    final endMins = endHm.$1 * 60 + endHm.$2;
+    if (startMins == 0 && endMins == 0) {
+      return DateTime(d.year, d.month, d.day, startHm.$1, startHm.$2);
+    }
+    final dayOffset = endMins <= startMins ? 1 : 0;
+    return DateTime(d.year, d.month, d.day + dayOffset, endHm.$1, endHm.$2);
   }
 
   bool isCompletedAt(DateTime now) {
@@ -181,7 +209,7 @@ class Shift {
     final start = startDateTime;
     final end = endDateTime;
     if (start == null || end == null) return false;
-    return !now.isBefore(start) && !now.isAfter(end);
+    return !now.isBefore(start) && now.isBefore(end);
   }
 
   Shift copyWith({
@@ -266,18 +294,28 @@ class Shift {
     if (parseDateKey(key) == null) {
       throw FormatException('Некорректная дата смены: $key');
     }
+    final type = ShiftType.fromId(map['type']?.toString());
+    final rawStart = (map['start_time'] ?? map['startTime'])?.toString().trim();
+    final rawEnd = (map['end_time'] ?? map['endTime'])?.toString().trim();
+    final startTime =
+        (rawStart != null && _parseHourMinuteOrNull(rawStart) != null)
+        ? rawStart
+        : type.defaultStart;
+    final endTime = (rawEnd != null && _parseHourMinuteOrNull(rawEnd) != null)
+        ? rawEnd
+        : type.defaultEnd;
     final confirmedRaw = map['confirmed_at']?.toString() ?? '';
-    final sgId = map['split_goal_id']?.toString();
-    final seId = map['split_emergency_id']?.toString();
+    final sgId = map['split_goal_id']?.toString().trim();
+    final seId = map['split_emergency_id']?.toString().trim();
     return Shift(
       dateKey: key,
-      type: ShiftType.fromId(map['type']?.toString()),
+      type: type,
       income: _toNonNegFinite(map['income']),
       bonus: _toNonNegFinite(map['bonus']),
       overtime: _toNonNegFinite(map['overtime']),
       penalty: _toNonNegFinite(map['penalty']),
-      startTime: (map['start_time'] ?? map['startTime'] ?? '08:00').toString(),
-      endTime: (map['end_time'] ?? map['endTime'] ?? '20:00').toString(),
+      startTime: startTime,
+      endTime: endTime,
       note: (map['note'] ?? '').toString(),
       mood: ShiftMood.fromId(map['mood']?.toString()),
       isConfirmed: _toBool(map['is_confirmed']),
@@ -309,15 +347,15 @@ class Shift {
     return parsed;
   }
 
-  static (int, int) _parseHourMinute(String value) {
-    final parts = value.split(':');
-    final h = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 8).clamp(0, 23) : 8;
-    final m = parts.length > 1 ? (int.tryParse(parts[1]) ?? 0).clamp(0, 59) : 0;
+  static (int, int)? _parseHourMinuteOrNull(String value) {
+    final trimmed = value.trim();
+    final parts = trimmed.split(':');
+    if (parts.length != 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null) return null;
+    if (h == 24 && m == 0) return (0, 0);
+    if (h < 0 || h > 23 || m < 0 || m > 59) return null;
     return (h, m);
-  }
-
-  static int _parseMinutes(String value) {
-    final hm = _parseHourMinute(value);
-    return hm.$1 * 60 + hm.$2;
   }
 }

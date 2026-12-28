@@ -10,16 +10,16 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag name (e.g. v1.0.0)"
+        description: "Release tag to publish (e.g. v1.0.0); leave empty to build artifact without publishing a release"
         required: false
-        default: "v1.0.0"
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-android:
@@ -30,16 +30,39 @@ jobs:
       release_tag: ${{ steps.build.outputs.release_tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate version/tag input
+        if: github.event_name != 'pull_request'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            if ! printf '%s' "$INPUT_TAG" | grep -Eq '^v[0-9][A-Za-z0-9._-]*$'; then
+              echo "::error::Invalid workflow_dispatch tag_name format; expected ^v[0-9][A-Za-z0-9._-]*$."
+              exit 1
+            fi
+          fi
+
+          RAW_VER="${INPUT_TAG:-$REF_NAME}"
+          SAFE_VER="$(printf '%s' "$RAW_VER" | tr '/' '-')"
+          if ! printf '%s' "$SAFE_VER" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "::error::Invalid version/tag name format."
+            exit 1
+          fi
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
           cache: true
@@ -63,12 +86,20 @@ jobs:
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_STORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; then
             echo "::error::Missing Android release signing secrets! Refusing to fall back to debug key."
             exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            if ! printf '%s' "$INPUT_TAG" | grep -Eq '^v[0-9][A-Za-z0-9._-]*$'; then
+              echo "::error::Invalid workflow_dispatch tag_name format; expected ^v[0-9][A-Za-z0-9._-]*$."
+              exit 1
+            fi
           fi
 
           RAW_VER="${INPUT_TAG:-$REF_NAME}"
@@ -80,7 +111,11 @@ jobs:
 
           KEYSTORE_PATH="${RUNNER_TEMP}/ritm-release.jks"
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          (
+            umask 077
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          )
+          chmod 600 "$KEYSTORE_PATH"
           export ANDROID_KEYSTORE_PATH="$KEYSTORE_PATH"
 
           APK_NAME="Ritm-${SAFE_VER}-universal.apk"
@@ -104,7 +139,7 @@ jobs:
 
       - name: Upload APK artifact
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.build.outputs.apk_name }}
           path: |
@@ -114,39 +149,59 @@ jobs:
 
       - name: Upload debug symbols & R8 mapping
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Ritm-${{ steps.build.outputs.release_tag }}-symbols-mapping
           path: |
             build/app/outputs/symbols
             build/app/outputs/mapping/release/mapping.txt
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: warn
 
   publish-release:
     name: Publish GitHub Release
     needs: build-android
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Validate release tag
+      - name: Validate release tag and artifact name
         env:
           RELEASE_TAG: ${{ needs.build-android.outputs.release_tag }}
+          APK_NAME: ${{ needs.build-android.outputs.apk_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9][A-Za-z0-9._-]*$'; then
-            echo "::error::Release tag must match ^v[0-9][A-Za-z0-9._-]*$, got: $RELEASE_TAG"
+            echo "::error::Release tag must match ^v[0-9][A-Za-z0-9._-]*$."
             exit 1
           fi
 
+          if ! printf '%s' "$APK_NAME" | grep -Eq '^Ritm-[A-Za-z0-9._-]+-universal\.apk$'; then
+            echo "::error::APK filename must match ^Ritm-[A-Za-z0-9._-]+-universal\.apk$."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if gh_out="$(gh api "repos/${GH_REPO}/releases/tags/${RELEASE_TAG}" 2>&1)"; then
+              echo "::error::A GitHub Release already exists for this tag; refusing to overwrite on workflow_dispatch."
+              exit 1
+            elif ! printf '%s' "$gh_out" | grep -q 'HTTP 404'; then
+              echo "::error::Unable to verify whether a GitHub Release already exists for this tag."
+              exit 1
+            fi
+          fi
+
       - name: Download APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.build-android.outputs.apk_name }}
 
       - name: Publish GitHub Release on tag or manual dispatch
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.build-android.outputs.release_tag }}
           name: "Ritm ${{ needs.build-android.outputs.release_tag }}"

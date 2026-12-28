@@ -165,6 +165,8 @@ class AppSettings {
     _ => taxRegime.defaultRate,
   };
 
+  static final RegExp _monthKeyRegex = RegExp(r'^\d{4}-(0[1-9]|1[0-2])$');
+
   static String monthKey(DateTime month) =>
       '${month.year.toString().padLeft(4, '0')}-${month.month.toString().padLeft(2, '0')}';
 
@@ -178,6 +180,42 @@ class AppSettings {
     if (closedSalaryMonths.containsKey(key)) return closedSalaryMonths[key];
     if (lastClosedSalaryMonth == key) return monthlySalary;
     return null;
+  }
+
+  /// Computes earned and planned salary totals for a single month or full year.
+  ({double earned, double planned, int closedMonths, int totalMonths})
+  salaryTotalsForPeriod({
+    required DateTime reference,
+    required bool isYearView,
+    bool includeFuturePlanned = true,
+  }) {
+    final months = isYearView
+        ? [for (int m = 1; m <= 12; m++) DateTime(reference.year, m, 1)]
+        : [DateTime(reference.year, reference.month, 1)];
+    final safeSalary =
+        (monthlySalary.isFinite && monthlySalary > 0) ? monthlySalary : 0.0;
+    double earned = 0.0;
+    double planned = 0.0;
+    int closedCount = 0;
+
+    for (final m in months) {
+      if (isSalaryClosedForMonth(m)) {
+        final amt = closedSalaryAmountForMonth(m) ?? safeSalary;
+        if (amt.isFinite && amt >= 0) {
+          earned += amt;
+        }
+        closedCount++;
+      } else if (includeFuturePlanned) {
+        planned += safeSalary;
+      }
+    }
+
+    return (
+      earned: earned,
+      planned: planned,
+      closedMonths: closedCount,
+      totalMonths: months.length,
+    );
   }
 
   AppSettings copyWith({
@@ -285,9 +323,20 @@ class AppSettings {
     'pay_mode': payMode.id,
     'monthly_salary': monthlySalary.toString(),
     'last_closed_salary_month': lastClosedSalaryMonth,
-    'closed_salary_months': jsonEncode(closedSalaryMonths),
+    'closed_salary_months': jsonEncode({
+      for (final entry in closedSalaryMonths.entries)
+        if (_monthKeyRegex.hasMatch(entry.key) &&
+            entry.value.isFinite &&
+            entry.value >= 0)
+          entry.key: entry.value,
+    }),
     'auto_split_on_close': autoSplitOnClose ? '1' : '0',
   };
+
+  static bool _parseBoolDefaultTrue(String? raw) {
+    if (raw == null || raw.isEmpty) return true;
+    return raw == '1';
+  }
 
   static double _parseNonNegativeDouble(
     String? raw, {
@@ -329,7 +378,7 @@ class AppSettings {
           decoded.forEach((k, v) {
             final key = k.toString();
             final amt = v is num ? v.toDouble() : double.tryParse(v.toString());
-            if (RegExp(r'^\d{4}-\d{2}$').hasMatch(key) &&
+            if (_monthKeyRegex.hasMatch(key) &&
                 amt != null &&
                 amt.isFinite &&
                 amt >= 0) {
@@ -339,8 +388,8 @@ class AppSettings {
         }
       } catch (_) {}
     }
-    if (closedMonths.isEmpty &&
-        RegExp(r'^\d{4}-\d{2}$').hasMatch(legacyClosedMonth) &&
+    if (_monthKeyRegex.hasMatch(legacyClosedMonth) &&
+        !closedMonths.containsKey(legacyClosedMonth) &&
         salary > 0) {
       closedMonths[legacyClosedMonth] = salary;
     }
@@ -362,11 +411,11 @@ class AppSettings {
           ? 7
           : 1,
       compactCalendar: map['compact_calendar'] == '1',
-      showIncomeInCells: (map['show_income_in_cells'] ?? '1') == '1',
-      showBonusField: (map['show_bonus'] ?? '1') == '1',
-      showOvertimeField: (map['show_overtime'] ?? '1') == '1',
-      showPenaltyField: (map['show_penalty'] ?? '1') == '1',
-      showMoodField: (map['show_mood'] ?? '1') == '1',
+      showIncomeInCells: _parseBoolDefaultTrue(map['show_income_in_cells']),
+      showBonusField: _parseBoolDefaultTrue(map['show_bonus']),
+      showOvertimeField: _parseBoolDefaultTrue(map['show_overtime']),
+      showPenaltyField: _parseBoolDefaultTrue(map['show_penalty']),
+      showMoodField: _parseBoolDefaultTrue(map['show_mood']),
       taxRegime: TaxRegime.fromId(map['tax_regime']),
       customTaxRate: _parseNonNegativeDouble(
         map['custom_tax_rate'],
@@ -377,17 +426,29 @@ class AppSettings {
       splitMainGoalPct: sMain,
       splitEmergencyPct: sEm,
       splitExpensesPct: sExp,
-      emergencyMonthsTarget:
-          (int.tryParse(map['emergency_months_target'] ?? '') ?? 3).clamp(1, 12),
-      emergencyPlanMonths:
-          (int.tryParse(map['emergency_plan_months'] ?? '') ?? 12).clamp(1, 36),
+      emergencyMonthsTarget: _parseNonNegativeInt(
+        map['emergency_months_target'],
+        fallback: 3,
+        max: 12,
+      ).clamp(1, 12),
+      emergencyPlanMonths: _parseNonNegativeInt(
+        map['emergency_plan_months'],
+        fallback: 12,
+        max: 36,
+      ).clamp(1, 36),
       includeEmergencyInPlan: map['include_emergency_in_plan'] == '1',
       emergencyUseCustomTarget: map['emergency_use_custom_target'] == '1',
       notificationsEnabled: map['notifications_enabled'] == '1',
-      reminderHour:
-          (int.tryParse(map['reminder_hour'] ?? '') ?? 20).clamp(0, 23),
-      reminderMinute:
-          (int.tryParse(map['reminder_minute'] ?? '') ?? 0).clamp(0, 59),
+      reminderHour: _parseNonNegativeInt(
+        map['reminder_hour'],
+        fallback: 20,
+        max: 23,
+      ),
+      reminderMinute: _parseNonNegativeInt(
+        map['reminder_minute'],
+        fallback: 0,
+        max: 59,
+      ),
       streakCount: _parseNonNegativeInt(map['streak_count'], fallback: 0),
       lastActivityDate: lastStr.isEmpty ? null : DateTime.tryParse(lastStr),
       onboardingDone: map['onboarding_done'] == '1',
@@ -396,7 +457,7 @@ class AppSettings {
       monthlySalary: salary,
       lastClosedSalaryMonth: legacyClosedMonth,
       closedSalaryMonths: closedMonths,
-      autoSplitOnClose: (map['auto_split_on_close'] ?? '1') == '1',
+      autoSplitOnClose: _parseBoolDefaultTrue(map['auto_split_on_close']),
     );
   }
 }

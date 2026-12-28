@@ -197,6 +197,7 @@ class GoalsTab extends StatelessWidget {
                   sharePercent: g.sharePercent,
                 );
                 final milestones = FinanceCalculator.milestonesFor(g.progress);
+                final isOverdue = !g.isCompleted && g.isOverdue();
 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
@@ -225,6 +226,26 @@ class GoalsTab extends StatelessWidget {
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
+                          if (isOverdue)
+                            Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.danger.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                'Просрочено',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.danger,
+                                ),
+                              ),
+                            ),
                           IconButton(
                             visualDensity: VisualDensity.compact,
                             tooltip: 'Изменить цель',
@@ -252,7 +273,7 @@ class GoalsTab extends StatelessWidget {
                           value: g.progress,
                           minHeight: 8,
                           backgroundColor: c.cardTint,
-                          color: c.primary,
+                          color: isOverdue ? c.danger : c.primary,
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -285,9 +306,15 @@ class GoalsTab extends StatelessWidget {
                       Text(
                         g.isCompleted
                             ? 'Цель выполнена!'
-                            : 'План: ${AppFormatters.moneyCompact(req.daily, cur)}/день · срок ${AppFormatters.date(g.deadline)}'
-                                '${etaDays != null ? ' (при ${g.sharePercent}%: ~${AppFormatters.daysRu(etaDays)})' : ''}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                            : isOverdue
+                                ? 'Срок ${AppFormatters.date(g.deadline)} прошёл · осталось ${AppFormatters.moneyCompact(rem, cur)}'
+                                    '${etaDays != null ? ' (при ${g.sharePercent}%: ~${AppFormatters.daysRu(etaDays)})' : ''}'
+                                : 'План: ${AppFormatters.moneyCompact(req.daily, cur)}/день · срок ${AppFormatters.date(g.deadline)}'
+                                    '${etaDays != null ? ' (при ${g.sharePercent}%: ~${AppFormatters.daysRu(etaDays)})' : ''}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: isOverdue ? c.danger : null,
+                          fontWeight: isOverdue ? FontWeight.w600 : null,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       Row(

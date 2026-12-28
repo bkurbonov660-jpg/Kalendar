@@ -37,30 +37,15 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
       now: now,
     );
     final isMonthly = s.payMode == PayMode.monthly;
-    final double monthlyEarned;
-    final double monthlyPlanned;
-    if (isMonthly) {
-      if (_isYear) {
-        final yearPrefix = '${now.year.toString().padLeft(4, '0')}-';
-        double sumClosed = 0;
-        s.closedSalaryMonths.forEach((k, v) {
-          if (k.startsWith(yearPrefix)) sumClosed += v;
-        });
-        monthlyEarned = ctrl.convertFromPrimary(sumClosed);
-        monthlyPlanned = ctrl.convertFromPrimary(
-          s.isSalaryClosedForMonth(now) ? 0 : s.monthlySalary,
-        );
-      } else {
-        final closedAmt = s.closedSalaryAmountForMonth(now);
-        monthlyEarned =
-            closedAmt != null ? ctrl.convertFromPrimary(closedAmt) : 0.0;
-        monthlyPlanned =
-            closedAmt != null ? 0.0 : ctrl.convertFromPrimary(s.monthlySalary);
-      }
-    } else {
-      monthlyEarned = 0.0;
-      monthlyPlanned = 0.0;
-    }
+    final salaryTotals = isMonthly
+        ? s.salaryTotalsForPeriod(reference: now, isYearView: _isYear)
+        : null;
+    final monthlyEarned = salaryTotals != null
+        ? ctrl.convertFromPrimary(salaryTotals.earned)
+        : 0.0;
+    final monthlyPlanned = salaryTotals != null
+        ? ctrl.convertFromPrimary(salaryTotals.planned)
+        : 0.0;
 
     final earned = isMonthly
         ? monthlyEarned
@@ -72,8 +57,8 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
         ? (monthlyEarned + monthlyPlanned)
         : ctrl.convertFromPrimary(stats.forecastIncome);
 
-    // Show confirmed breakdown when earned > 0 so it matches the hero number!
-    final useConfirmedBreakdown = !isMonthly && stats.confirmedShifts > 0;
+    // Show confirmed breakdown when earned != 0 so it matches the hero number!
+    final useConfirmedBreakdown = !isMonthly && stats.earnedIncome != 0;
     final base = ctrl.convertFromPrimary(
       useConfirmedBreakdown ? stats.confirmedBaseIncome : stats.baseIncome,
     );
@@ -107,9 +92,11 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
     final maxY = rawMax > 0
         ? rawMax * 1.2
         : (rawMin < 0 ? math.max(1.0, rawMin.abs() * 0.2) : 100.0);
-    final bottomInterval = buckets.length <= 6
-        ? 1.0
-        : (buckets.length / 6).ceilToDouble();
+    final bottomInterval = multiYear
+        ? math.max(1.0, (buckets.length / 4).ceilToDouble())
+        : (buckets.length <= 6
+              ? 1.0
+              : math.max(1.0, (buckets.length / 6).ceilToDouble()));
 
     final weekdayData = ctrl.weekdayStats;
     const weekdays = ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
@@ -274,16 +261,27 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
         Row(
           children: [
             Expanded(
-              child: _KpiTile(
-                icon: Icons.trending_up_rounded,
-                color: c.primary,
-                bg: c.primaryContainer,
-                label: 'Средняя смена',
-                value: AppFormatters.moneyCompact(avgShift, cur),
-                sub: stats.totalHours > 0
-                    ? '${AppFormatters.moneyCompact(ctrl.convertFromPrimary(stats.hourlyRate), cur)}/ч'
-                    : '—',
-              ),
+              child: isMonthly
+                  ? _KpiTile(
+                      icon: Icons.account_balance_wallet_outlined,
+                      color: c.primary,
+                      bg: c.primaryContainer,
+                      label: 'Закрыто месяцев',
+                      value:
+                          '${salaryTotals!.closedMonths}/${salaryTotals.totalMonths}',
+                      sub:
+                          'Оклад: ${AppFormatters.moneyCompact(ctrl.convertFromPrimary(s.monthlySalary), cur)}',
+                    )
+                  : _KpiTile(
+                      icon: Icons.trending_up_rounded,
+                      color: c.primary,
+                      bg: c.primaryContainer,
+                      label: 'Средняя смена',
+                      value: AppFormatters.moneyCompact(avgShift, cur),
+                      sub: stats.totalHours > 0
+                          ? '${AppFormatters.moneyCompact(ctrl.convertFromPrimary(stats.hourlyRate), cur)}/ч'
+                          : '—',
+                    ),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -301,7 +299,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
         const SizedBox(height: 18),
 
         // Income line chart
-        Text('Динамика доходов (смены)', style: Theme.of(context).textTheme.titleLarge),
+        Text('Динамика доходов (план + факт)', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(16),
@@ -367,7 +365,7 @@ class _AnalyticsTabState extends State<AnalyticsTab> {
                             reservedSize: 44,
                             maxIncluded: false,
                             getTitlesWidget: (v, _) =>
-                                (rawMax > 0 && v == 0)
+                                (rawMin >= 0 && rawMax > 0 && v == 0)
                                     ? const SizedBox.shrink()
                                     : Text(
                                         AppFormatters.cellMoney(v),

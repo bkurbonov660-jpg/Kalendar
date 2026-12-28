@@ -201,24 +201,58 @@ void main() {
   });
 
   group('AppFormatters and domain validation', () {
-    test('parseAmount accepts RU/CIS/EN whitespace and mixed separators', () {
+    test('parseAmount accepts RU/CIS/EN whitespace, 3-decimal sub-1 values, and multi-group thousands', () {
       expect(AppFormatters.parseAmount('4 500,50'), 4500.50);
       expect(AppFormatters.parseAmount('4\u202F500,50'), 4500.50);
       expect(AppFormatters.parseAmount('4\u00A0500,50'), 4500.50);
       expect(AppFormatters.parseAmount('1.500,50'), 1500.50);
       expect(AppFormatters.parseAmount('1,500'), 1500.0);
       expect(AppFormatters.parseAmount('1,5'), 1.5);
+      expect(AppFormatters.parseAmount('0,178'), 0.178);
+      expect(AppFormatters.parseAmount('0,500'), 0.5);
+      expect(AppFormatters.parseAmount('1234,567'), 1234.567);
+      expect(AppFormatters.parseAmount('1,000,000'), 1000000.0);
+      expect(AppFormatters.parseAmount('1.000.000'), 1000000.0);
+      expect(AppFormatters.parseAmount('1e5'), isNull);
+      expect(AppFormatters.parseAmount('+500'), isNull);
       expect(AppFormatters.parseAmount('1000'), 1000.0);
       expect(AppFormatters.parseAmount('-5'), isNull);
       expect(AppFormatters.parseAmount('NaN'), isNull);
       expect(AppFormatters.parseAmount(''), isNull);
     });
 
-    test('money and cellMoney suppress negative zero and format negative values cleanly', () {
+    test('money, editableNumber, and rate handle huge finite doubles and tiny UZS cross rates', () {
       expect(AppFormatters.money(-0.001, AppCurrency.rub), isNot(contains('−')));
+      expect(AppFormatters.money(1e19, AppCurrency.rub), isNotEmpty);
+      expect(AppFormatters.money(1e17, AppCurrency.usd), isNotEmpty);
+      expect(AppFormatters.editableNumber(1e19), isNotEmpty);
+      expect(AppFormatters.editableNumber(0.0, keepZero: true), '0');
+      expect(AppFormatters.editableNumber(0.00672), '0,00672');
+      expect(AppFormatters.rate(0.0000821), '0,0000821');
       expect(AppFormatters.cellMoney(-500), '−500');
       expect(AppFormatters.cellMoney(-1500), '−1,5k');
+      expect(AppFormatters.cellMoney(999.6), '1k');
       expect(AppFormatters.moneyCompact(15000, AppCurrency.rub), contains('₽'));
+      expect(AppFormatters.hours(12.02), '12\u00A0ч');
+      expect(AppFormatters.percent(0.1201), '12%');
+    });
+
+    test('FinancialGoal.fromMap handles NaN share_percent and milestonesFor handles float drift', () {
+      final g = FinancialGoal.fromMap({
+        'id': 'g_nan',
+        'title': 'Тест',
+        'target_amount': 1000,
+        'saved_amount': 750,
+        'currency': 'UZS',
+        'deadline': '2027-06-01',
+        'share_percent': double.nan,
+      });
+      expect(g.sharePercent, 0);
+
+      // 750 / 1000 converted via UZS->RUB default rate yields ~0.7499999999999999
+      final ratio = (750 * 0.00672) / (1000 * 0.00672);
+      final ms = FinanceCalculator.milestonesFor(ratio);
+      expect(ms.firstWhere((m) => m.percent == 75).reached, isTrue);
     });
 
     test('ExchangeRateSnapshot manual overrides merge cleanly and RUB stays 1.0', () {
@@ -248,21 +282,30 @@ void main() {
       expect(AppCurrency.tryFromCode('UNKNOWN'), isNull);
     });
 
-    test('AppSettings rejects NaN/negative values and tracks closedSalaryMonths', () {
+    test('AppSettings rejects NaN/negative/invalid month keys and preserves default-true empty bools', () {
       final s = AppSettings.fromKeyValueMap({
         'custom_tax_rate': 'NaN',
         'default_shift_income': '-500',
         'monthly_salary': 'Infinity',
         'streak_count': '-9',
+        'reminder_hour': '-1',
+        'emergency_months_target': '-5',
+        'show_income_in_cells': '',
+        'auto_split_on_close': '',
         'last_closed_salary_month': '2026-11',
-        'closed_salary_months': '{"2026-12": 85000, "bad": -10}',
+        'closed_salary_months': '{"2026-12": 85000, "2026-13": 1000, "bad": -10}',
       });
       expect(s.customTaxRate, 0.10);
       expect(s.defaultShiftIncome, 0);
       expect(s.monthlySalary, 0);
       expect(s.streakCount, 0);
+      expect(s.reminderHour, 20);
+      expect(s.emergencyMonthsTarget, 3);
+      expect(s.showIncomeInCells, isTrue);
+      expect(s.autoSplitOnClose, isTrue);
       expect(s.isSalaryClosedForMonth(DateTime(2026, 12)), isTrue);
       expect(s.closedSalaryAmountForMonth(DateTime(2026, 12)), 85000);
+      expect(s.closedSalaryMonths.containsKey('2026-13'), isFalse);
       expect(s.isSalaryClosedForMonth(DateTime(2026, 11)), isTrue);
       expect(s.isSalaryClosedForMonth(DateTime(2026, 10)), isFalse);
     });

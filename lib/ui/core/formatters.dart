@@ -26,13 +26,17 @@ class AppFormatters {
     if (!amount.isFinite) return '—';
     final absVal = amount.abs();
     final useDecimals =
-        forceDecimals || (currency.decimals > 0 && absVal > 0 && absVal < 1000);
+        forceDecimals ||
+        (currency.decimals > 0 &&
+            absVal > 0 &&
+            absVal < 1000 &&
+            (absVal * 100).round() < 100000);
     final roundedZero = useDecimals
-        ? (absVal * 100).round() == 0
-        : absVal.round() == 0;
+        ? (absVal < 1 && (absVal * 100).round() == 0)
+        : absVal < 0.5;
     final raw = useDecimals
         ? _decFormat.format(roundedZero ? 0.0 : absVal)
-        : _intFormat.format(absVal.round());
+        : _intFormat.format(absVal.roundToDouble());
     final sign = roundedZero
         ? ''
         : amount < 0
@@ -46,14 +50,14 @@ class AppFormatters {
   static String moneyCompact(double amount, AppCurrency currency) {
     if (!amount.isFinite) return '—';
     final absVal = amount.abs();
-    final sign = amount < 0 && absVal.round() != 0 ? '−' : '';
-    if (absVal >= 999950000) {
+    final sign = amount < 0 && absVal >= 0.5 ? '−' : '';
+    if (absVal >= 999500000) {
       final v = (absVal / 1000000000).toStringAsFixed(1).replaceAll('.', ',');
       return '$sign$v\u00A0млрд\u00A0${currency.symbol}';
     }
     if (absVal >= 999500) {
       final v = (absVal / 1000000)
-          .toStringAsFixed(absVal >= 10000000 ? 1 : 2)
+          .toStringAsFixed(absVal >= 9995000 ? 1 : 2)
           .replaceAll('.', ',');
       return '$sign$v\u00A0млн\u00A0${currency.symbol}';
     }
@@ -68,13 +72,18 @@ class AppFormatters {
   static String cellMoney(double amount) {
     if (!amount.isFinite) return '—';
     final absVal = amount.abs();
-    final sign = amount < 0 && absVal.round() != 0 ? '−' : '';
+    final sign = amount < 0 && absVal >= 0.5 ? '−' : '';
+    if (absVal >= 999500000) {
+      final v = (absVal / 1000000000).toStringAsFixed(1).replaceAll('.', ',');
+      final clean = v.endsWith(',0') ? v.substring(0, v.length - 2) : v;
+      return '$sign${clean}B';
+    }
     if (absVal >= 999500) {
       final v = (absVal / 1000000).toStringAsFixed(1).replaceAll('.', ',');
       final clean = v.endsWith(',0') ? v.substring(0, v.length - 2) : v;
       return '$sign${clean}M';
     }
-    if (absVal >= 1000) {
+    if (absVal >= 999.5) {
       final v = absVal / 1000;
       if (v >= 9.95) return '$sign${v.round()}k';
       final s = v.toStringAsFixed(1).replaceAll('.', ',');
@@ -86,23 +95,33 @@ class AppFormatters {
 
   static String rate(double value) {
     if (!value.isFinite) return '—';
-    if (value >= 100) return value.toStringAsFixed(2).replaceAll('.', ',');
-    if (value >= 1) return value.toStringAsFixed(3).replaceAll('.', ',');
-    if (value >= 0.01) return value.toStringAsFixed(4).replaceAll('.', ',');
-    return value.toStringAsFixed(5).replaceAll('.', ',');
+    final absVal = value.abs();
+    if (absVal >= 100) return value.toStringAsFixed(2).replaceAll('.', ',');
+    if (absVal >= 1) return value.toStringAsFixed(3).replaceAll('.', ',');
+    if (absVal >= 0.01) return value.toStringAsFixed(4).replaceAll('.', ',');
+    if (absVal == 0) return '0';
+    final decimals = absVal >= 0.001 ? 6 : 7;
+    final trimmed = value
+        .toStringAsFixed(decimals)
+        .replaceAll(RegExp(r'0+$'), '')
+        .replaceAll(RegExp(r'\.$'), '');
+    if (trimmed == '-0') return '0';
+    return trimmed.replaceAll('.', ',');
   }
 
   static String hours(double value) {
     if (!value.isFinite) return '—';
-    if (value == value.roundToDouble()) return '${value.round()}\u00A0ч';
-    return '${value.toStringAsFixed(1).replaceAll('.', ',')}\u00A0ч';
+    final s = value.toStringAsFixed(1);
+    final clean = s.endsWith('.0') ? s.substring(0, s.length - 2) : s;
+    return '${clean == '-0' ? '0' : clean.replaceAll('.', ',')}\u00A0ч';
   }
 
   static String percent(double ratio) {
     if (!ratio.isFinite) return '—';
-    final pct = (ratio * 100).clamp(0, 999);
-    if (pct == pct.roundToDouble()) return '${pct.round()}%';
-    return '${pct.toStringAsFixed(1).replaceAll('.', ',')}%';
+    final pct = (ratio * 100).clamp(0.0, 999.0);
+    final s = pct.toStringAsFixed(1);
+    final clean = s.endsWith('.0') ? s.substring(0, s.length - 2) : s;
+    return '${clean.replaceAll('.', ',')}%';
   }
 
   /// Formats a percentage value like `13.5` cleanly (`13,5%` or `13%`).
@@ -170,23 +189,35 @@ class AppFormatters {
   }
 
   /// Editable number text preserving decimals when present (avoids truncating cents).
-  static String editableNumber(double value) {
-    if (!value.isFinite || value == 0) return '';
-    if ((value - value.roundToDouble()).abs() < 0.0001) {
-      return value.round().toString();
+  static String editableNumber(double value, {bool keepZero = false}) {
+    if (!value.isFinite) return '';
+    if (value == 0) return keepZero ? '0' : '';
+    final absVal = value.abs();
+    if (absVal >= 0.01 && (value - value.roundToDouble()).abs() < 0.0001) {
+      if (absVal < 9e15) {
+        return value.round().toString();
+      }
+      return value.roundToDouble().toStringAsFixed(0);
     }
-    return value
-        .toStringAsFixed(2)
+    final decimals = absVal < 0.01 ? 6 : 2;
+    final formatted = value
+        .toStringAsFixed(decimals)
         .replaceAll(RegExp(r'0+$'), '')
         .replaceAll(RegExp(r'\.$'), '')
         .replaceAll('.', ',');
+    if (formatted == '0' || formatted == '-0') {
+      return keepZero ? '0' : '';
+    }
+    return formatted;
   }
 
   /// Comma-safe and Unicode-whitespace-safe decimal parser for RU/CIS/EN keyboards.
   static double? parseAmount(String input) {
     var cleaned = input.replaceAll(RegExp(r'[\s\u00A0\u202F\u2009]+'), '').trim();
     if (cleaned.isEmpty) return null;
-    if (cleaned.startsWith('-')) return null;
+    if (cleaned.startsWith('-') || RegExp(r'[eE+]').hasMatch(cleaned)) {
+      return null;
+    }
 
     final hasDot = cleaned.contains('.');
     final hasComma = cleaned.contains(',');
@@ -200,16 +231,38 @@ class AppFormatters {
         cleaned = cleaned.replaceAll(',', '');
       }
     } else if (hasComma) {
-      final parts = cleaned.split(',');
-      if (parts.length == 2 && parts[1].length == 3 && parts[0].isNotEmpty) {
-        // Ambiguous thousands separator like "1,500" — treat as integer only if whole group matches?
-        // In RU locale users usually type "1,5" (1-2 decimals); "1,500" is almost always thousands (EN).
+      if (RegExp(r'^[1-9]\d{0,2}(,\d{3}){2,}$').hasMatch(cleaned)) {
         cleaned = cleaned.replaceAll(',', '');
       } else {
-        cleaned = cleaned.replaceAll(',', '.');
+        final parts = cleaned.split(',');
+        if (parts.length == 2 &&
+            RegExp(r'^[1-9]\d{0,2}$').hasMatch(parts[0]) &&
+            RegExp(r'^\d{3}$').hasMatch(parts[1])) {
+          // Single-comma thousands group like "1,500" (EN); decimals like "0,500" or "1234,567" keep the fraction.
+          cleaned = '${parts[0]}${parts[1]}';
+        } else if (parts.length == 2) {
+          cleaned = '${parts[0]}.${parts[1]}';
+        } else {
+          return null;
+        }
       }
+    } else if (hasDot &&
+        RegExp(r'^[1-9]\d{0,2}(\.\d{3}){2,}$').hasMatch(cleaned)) {
+      cleaned = cleaned.replaceAll('.', '');
     }
 
+    final parsed = double.tryParse(cleaned);
+    if (parsed == null || !parsed.isFinite || parsed < 0) return null;
+    return parsed == 0 ? 0.0 : parsed;
+  }
+
+  /// Plain decimal parser that treats `,` and `.` solely as decimal separators
+  /// (never as thousands separators). Safe for 3-decimal rates like `92,345` or `0,178`.
+  static double? parsePlainDecimal(String input) {
+    var cleaned = input.replaceAll(RegExp(r'[\s\u00A0\u202F\u2009]+'), '').trim();
+    if (cleaned.isEmpty) return null;
+    if (RegExp(r'[-+eE]').hasMatch(cleaned)) return null;
+    cleaned = cleaned.replaceAll(',', '.');
     final parsed = double.tryParse(cleaned);
     if (parsed == null || !parsed.isFinite || parsed < 0) return null;
     return parsed == 0 ? 0.0 : parsed;

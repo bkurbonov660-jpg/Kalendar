@@ -196,34 +196,84 @@ class ExchangeRateSnapshot {
     final next = Map<AppCurrency, double>.from(rubPerUnit);
     next[AppCurrency.rub] = 1.0;
     next[currency] = rubValue;
-    final nextManual = Set<AppCurrency>.from(manualCurrencies)..add(currency);
+    final nextManual = Set<AppCurrency>.from(manualCurrencies)
+      ..remove(AppCurrency.rub)
+      ..add(currency);
+    final nextSource = isFallback || source == 'Ручной курс'
+        ? 'Ручной курс'
+        : (source.contains(' + ручные') ? source : '$source + ручные');
     return ExchangeRateSnapshot(
-      rubPerUnit: next,
+      rubPerUnit: Map.unmodifiable(next),
       updatedAt: updatedAt,
-      source: source,
+      source: nextSource,
       isFallback: false,
-      manualCurrencies: nextManual,
+      manualCurrencies: Set.unmodifiable(nextManual),
     );
   }
 
-  /// Applies refreshed API rates while preserving user-defined manual overrides.
-  ExchangeRateSnapshot mergedWithApiRates(ExchangeRateSnapshot fresh) {
-    final next = Map<AppCurrency, double>.from(fresh.rubPerUnit);
+  /// Removes a manual override for [currency], resetting it to the baseline
+  /// rate and marking non-fallback snapshots stale so live rates refresh.
+  ExchangeRateSnapshot withoutManualRate(AppCurrency currency) {
+    if (!manualCurrencies.contains(currency)) return this;
+    final next = Map<AppCurrency, double>.from(rubPerUnit);
     next[AppCurrency.rub] = 1.0;
-    for (final c in manualCurrencies) {
-      final manual = rubPerUnit[c];
-      if (c != AppCurrency.rub && manual != null && manual.isFinite && manual > 0) {
-        next[c] = manual;
+    if (currency != AppCurrency.rub) {
+      next[currency] = currency.defaultRubPerUnit;
+    }
+    final nextManual = Set<AppCurrency>.from(manualCurrencies)..remove(currency);
+    if (nextManual.isEmpty && source == 'Ручной курс') {
+      return ExchangeRateSnapshot(
+        rubPerUnit: Map.unmodifiable(next),
+        updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+        source: 'Базовый офлайн-курс',
+        isFallback: true,
+        manualCurrencies: const {},
+      );
+    }
+    final nextSource = nextManual.isEmpty
+        ? source.replaceFirst(' + ручные', '')
+        : source;
+    return ExchangeRateSnapshot(
+      rubPerUnit: Map.unmodifiable(next),
+      updatedAt: (next.isNotEmpty && !isFallback)
+          ? DateTime.fromMillisecondsSinceEpoch(0)
+          : updatedAt,
+      source: nextSource,
+      isFallback: isFallback,
+      manualCurrencies: Set.unmodifiable(nextManual),
+    );
+  }
+
+  /// Applies refreshed API rates while preserving user-defined manual overrides
+  /// and cached entries missing from partial API responses.
+  ExchangeRateSnapshot mergedWithApiRates(ExchangeRateSnapshot fresh) {
+    final next = Map<AppCurrency, double>.from(rubPerUnit);
+    final cleanManual = <AppCurrency>{
+      for (final c in manualCurrencies)
+        if (c != AppCurrency.rub &&
+            rubPerUnit[c] != null &&
+            rubPerUnit[c]!.isFinite &&
+            rubPerUnit[c]! > 0)
+          c,
+    };
+
+    for (final entry in fresh.rubPerUnit.entries) {
+      final c = entry.key;
+      final rate = entry.value;
+      if (c == AppCurrency.rub || cleanManual.contains(c)) continue;
+      if (rate.isFinite && rate > 0) {
+        next[c] = rate;
       }
     }
+    next[AppCurrency.rub] = 1.0;
+
+    final baseSource = fresh.source.replaceFirst(' + ручные', '');
     return ExchangeRateSnapshot(
-      rubPerUnit: next,
+      rubPerUnit: Map.unmodifiable(next),
       updatedAt: fresh.updatedAt,
-      source: manualCurrencies.isEmpty
-          ? fresh.source
-          : '${fresh.source} + ручные',
+      source: cleanManual.isEmpty ? baseSource : '$baseSource + ручные',
       isFallback: fresh.isFallback,
-      manualCurrencies: manualCurrencies,
+      manualCurrencies: Set.unmodifiable(cleanManual),
     );
   }
 

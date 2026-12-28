@@ -55,7 +55,7 @@ enum HelpTopic {
         'Поддерживаются RUB, TJS, UZS, KZT, USD, EUR, KRW и CNY. Курсы загружаются из открытых источников ЦБ РФ и open.er-api.com и кэшируются на 24 часа.',
     formula: 'ЦБ РФ (daily_json) → резерв open.er-api.com → ручная правка',
     example:
-        'Переключите валюту кнопкой в правом верхнем углу — все доходы, смены и цели пересчитаются мгновенно.',
+        'Переключите валюту кнопкой в правом верхнем углу на экранах «Сегодня» и «Деньги» — все доходы, смены и цели пересчитаются мгновенно.',
     tip: 'Курс любой валюты можно задать вручную в «Ещё → Валюты и конвертер».',
   );
 
@@ -84,9 +84,8 @@ class InfoHelpButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return IconButton(
       tooltip: 'Пояснение: ${topic.title}',
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.all(6),
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      padding: const EdgeInsets.all(10),
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
       icon: Icon(
         Icons.help_outline_rounded,
         size: size,

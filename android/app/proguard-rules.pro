@@ -11,6 +11,7 @@
 -keep class com.dexterous.flutterlocalnotifications.** { *; }
 
 # Keep flutter_secure_storage & Tink crypto classes
+# Broad Tink -dontwarn retained for optional runtime/annotation refs until exact R8 output is verified
 -keep class com.it_nomads.fluttersecurestorage.** { *; }
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**

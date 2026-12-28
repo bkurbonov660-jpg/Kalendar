@@ -21,10 +21,23 @@ val envStorePass = System.getenv("ANDROID_STORE_PASSWORD")?.takeIf { it.isNotBla
 val envKeyPass = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
 val envKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
 
-val resolvedStorePath = envStorePath ?: keystoreProperties.getProperty("storeFile")
-val resolvedStorePass = envStorePass ?: keystoreProperties.getProperty("storePassword")
-val resolvedKeyPass = envKeyPass ?: keystoreProperties.getProperty("keyPassword")
-val resolvedKeyAlias = envKeyAlias ?: keystoreProperties.getProperty("keyAlias")
+val resolvedStorePath = envStorePath ?: keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val resolvedStorePass = envStorePass ?: keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val resolvedKeyPass = envKeyPass ?: keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+val resolvedKeyAlias = envKeyAlias ?: keystoreProperties.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+
+val resolvedStoreFile: File? = when {
+    envStorePath != null -> {
+        val f = File(envStorePath)
+        if (f.isAbsolute) f else File(rootProject.projectDir.parentFile, envStorePath)
+    }
+    !keystoreProperties.getProperty("storeFile").isNullOrBlank() -> {
+        val propPath = keystoreProperties.getProperty("storeFile")!!
+        val f = File(propPath)
+        if (f.isAbsolute) f else rootProject.file(propPath)
+    }
+    else -> null
+}
 
 val hasReleaseKeystore = !resolvedStorePath.isNullOrBlank() &&
     !resolvedStorePass.isNullOrBlank() &&
@@ -34,17 +47,35 @@ val hasReleaseKeystore = !resolvedStorePath.isNullOrBlank() &&
 val allowDebugSigning =
     project.findProperty("allowDebugSigning")?.toString()?.toBoolean() == true
 
+val releaseArtifactTasks = setOf(
+    "assembleRelease",
+    "bundleRelease",
+    "packageRelease",
+    "signReleaseBundle",
+    "installRelease",
+)
+
 gradle.taskGraph.whenReady {
     val wantsReleaseArtifact = allTasks.any { task ->
-        task.name.contains("Release", ignoreCase = true) &&
-            (task.name.startsWith("assemble") ||
-                task.name.startsWith("bundle") ||
-                task.name.startsWith("package"))
+        task.project == project && (
+            task.name in releaseArtifactTasks ||
+                (task.name.startsWith("packageRelease") &&
+                    !task.name.contains("Resources") &&
+                    !task.name.contains("Assets"))
+            )
     }
-    if (wantsReleaseArtifact && !hasReleaseKeystore && !allowDebugSigning) {
-        throw GradleException(
-            "Release signing credentials are missing. Provide android/key.properties or ANDROID_KEYSTORE_PATH/ANDROID_STORE_PASSWORD/ANDROID_KEY_PASSWORD/ANDROID_KEY_ALIAS, or pass -PallowDebugSigning=true for local testing."
-        )
+    if (wantsReleaseArtifact) {
+        if (!hasReleaseKeystore) {
+            if (!allowDebugSigning) {
+                throw GradleException(
+                    "Release signing credentials are missing. Provide android/key.properties or ANDROID_KEYSTORE_PATH/ANDROID_STORE_PASSWORD/ANDROID_KEY_PASSWORD/ANDROID_KEY_ALIAS, or pass -PallowDebugSigning=true for local testing."
+                )
+            }
+        } else if (resolvedStoreFile == null || !resolvedStoreFile.exists()) {
+            throw GradleException(
+                "Release keystore file not found: ${resolvedStoreFile?.absolutePath ?: resolvedStorePath}"
+            )
+        }
     }
 }
 
@@ -61,7 +92,7 @@ android {
 
     defaultConfig {
         applicationId = "com.ritm.app"
-        minSdk = maxOf(flutter.minSdkVersion, 23)
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -71,9 +102,7 @@ android {
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
-                val path = resolvedStorePath!!
-                val f = File(path)
-                storeFile = if (f.isAbsolute) f else file(path)
+                storeFile = resolvedStoreFile
                 keyAlias = resolvedKeyAlias
                 keyPassword = resolvedKeyPass
                 storePassword = resolvedStorePass

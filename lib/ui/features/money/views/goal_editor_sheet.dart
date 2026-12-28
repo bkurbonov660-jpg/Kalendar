@@ -52,26 +52,54 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
   late AppCurrency _currency;
   late DateTime _deadline;
   late bool _isPrimary;
+  late bool _useCustomTarget;
   bool _busy = false;
   String? _error;
+
+  double _autoEmergencyTargetIn(AppCurrency cur) {
+    final s = widget.controller.settings;
+    final autoInDisplay =
+        widget.controller.plan.recurringExpensesMonthly *
+        s.emergencyMonthsTarget;
+    return widget.controller.rates.convert(
+      autoInDisplay,
+      from: widget.controller.activeCurrency,
+      to: cur,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     final g = widget.initial;
+    final s = widget.controller.settings;
+    _currency = g?.currency ?? s.primaryCurrency;
+    _useCustomTarget = widget.isEmergency
+        ? (g != null ? s.emergencyUseCustomTarget : false)
+        : false;
+    final autoTarget = widget.isEmergency
+        ? _autoEmergencyTargetIn(_currency)
+        : 0.0;
+    final initialTargetText = g != null
+        ? AppFormatters.editableNumber(
+            (!widget.isEmergency || _useCustomTarget || autoTarget <= 0)
+                ? g.targetAmount
+                : autoTarget,
+          )
+        : (widget.isEmergency && autoTarget > 0
+              ? AppFormatters.editableNumber(autoTarget)
+              : '');
+
     _titleCtrl = TextEditingController(
       text: g?.title ?? (widget.isEmergency ? 'Подушка безопасности' : ''),
     );
-    _targetCtrl = TextEditingController(
-      text: g != null ? AppFormatters.editableNumber(g.targetAmount) : '',
-    );
+    _targetCtrl = TextEditingController(text: initialTargetText);
     _savedCtrl = TextEditingController(
       text: g != null ? AppFormatters.editableNumber(g.savedAmount) : '',
     );
     _shareCtrl = TextEditingController(
       text: g != null && g.sharePercent > 0 ? g.sharePercent.toString() : '',
     );
-    _currency = g?.currency ?? widget.controller.settings.primaryCurrency;
     _deadline = g?.deadline ?? DateTime.now().add(const Duration(days: 180));
     _isPrimary = g?.isPrimary ?? widget.controller.regularGoals.isEmpty;
   }
@@ -104,22 +132,47 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
   Future<void> _save() async {
     if (_busy) return;
     final title = _titleCtrl.text.trim();
-    final target = AppFormatters.parseAmount(_targetCtrl.text);
+    final parsedTarget = AppFormatters.parseAmount(_targetCtrl.text);
     final savedRaw = _savedCtrl.text.trim();
     final saved = savedRaw.isEmpty ? 0.0 : AppFormatters.parseAmount(savedRaw);
-    final share = (int.tryParse(_shareCtrl.text.trim()) ?? 0).clamp(0, 100);
 
     if (title.isEmpty) {
       setState(() => _error = 'Введите название цели.');
       return;
     }
-    if (target == null || target <= 0) {
-      setState(() => _error = 'Укажите сумму больше нуля.');
-      return;
+
+    double target;
+    if (widget.isEmergency && !_useCustomTarget) {
+      final autoTarget = _autoEmergencyTargetIn(_currency);
+      target = autoTarget > 0
+          ? autoTarget
+          : (widget.initial?.targetAmount ?? 0.0);
+    } else {
+      if (parsedTarget == null || parsedTarget <= 0) {
+        setState(() => _error = 'Укажите сумму больше нуля.');
+        return;
+      }
+      target = parsedTarget;
     }
+
     if (saved == null) {
       setState(() => _error = 'Некорректная накопленная сумма.');
       return;
+    }
+
+    int share = 0;
+    if (!widget.isEmergency) {
+      final shareRaw = _shareCtrl.text.trim();
+      if (shareRaw.isNotEmpty) {
+        final parsedShare = int.tryParse(shareRaw);
+        if (parsedShare == null || parsedShare < 0 || parsedShare > 100) {
+          setState(
+            () => _error = 'Доля дохода должна быть целым числом от 0 до 100%.',
+          );
+          return;
+        }
+        share = parsedShare;
+      }
     }
 
     final goal = FinancialGoal(
@@ -138,15 +191,26 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
       createdAt: widget.initial?.createdAt ?? DateTime.now(),
     );
 
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       if (widget.isEmergency) {
-        await widget.controller.updateSettings(
-          widget.controller.settings.copyWith(emergencyUseCustomTarget: true),
+        await widget.controller.saveGoalWithEmergencyFlag(
+          goal,
+          useCustomTarget: _useCustomTarget,
+        );
+      } else {
+        await widget.controller.saveGoal(goal);
+      }
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось сохранить цель. Попробуйте ещё раз.',
         );
       }
-      await widget.controller.saveGoal(goal);
-      if (mounted) Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -154,10 +218,51 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
 
   Future<void> _delete() async {
     if (_busy || widget.initial == null) return;
-    setState(() => _busy = true);
+    final g = widget.initial!;
+    final hasSaved = g.savedAmount > 0;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: Text(
+          widget.isEmergency
+              ? 'Удалить подушку безопасности?'
+              : 'Удалить цель?',
+        ),
+        content: Text(
+          hasSaved
+              ? 'Накопления (${AppFormatters.money(g.savedAmount, g.currency)}) будут удалены без возможности восстановления.'
+              : 'Цель «${g.title}» будет удалена без возможности восстановления.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dlgCtx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: dlgCtx.ritm.danger,
+              foregroundColor: dlgCtx.ritm.onDanger,
+            ),
+            onPressed: () => Navigator.of(dlgCtx).pop(true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
-      await widget.controller.deleteGoal(widget.initial!.id);
+      await widget.controller.deleteGoal(g.id);
       if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось удалить цель. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -166,8 +271,19 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final s = widget.controller.settings;
     final currencyChanged =
         widget.initial != null && widget.initial!.currency != _currency;
+    final isEmergencyAuto = widget.isEmergency && !_useCustomTarget;
+    final emergencyAutoTarget = isEmergencyAuto
+        ? _autoEmergencyTargetIn(_currency)
+        : 0.0;
+    final regularGoals = widget.controller.regularGoals;
+    final isSoleRegularGoal =
+        !widget.isEmergency &&
+        (regularGoals.isEmpty ||
+            (regularGoals.length == 1 &&
+                widget.initial?.id == regularGoals.first.id));
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -210,6 +326,29 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                 if (_error != null) setState(() => _error = null);
               },
             ),
+            if (widget.isEmergency) ...[
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Авторасчёт по расходам'),
+                subtitle: Text(
+                  'Цель равна ${s.emergencyMonthsTarget} мес. обязательных расходов',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                value: !_useCustomTarget,
+                activeThumbColor: c.primary,
+                onChanged: (autoEnabled) => setState(() {
+                  _useCustomTarget = !autoEnabled;
+                  if (autoEnabled) {
+                    final autoTarget = _autoEmergencyTargetIn(_currency);
+                    _targetCtrl.text = autoTarget > 0
+                        ? AppFormatters.editableNumber(autoTarget)
+                        : '';
+                  }
+                  _error = null;
+                }),
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               children: [
@@ -217,11 +356,15 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                   flex: 2,
                   child: TextField(
                     controller: _targetCtrl,
+                    enabled: !isEmergencyAuto,
                     keyboardType: const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
                     decoration: InputDecoration(
                       labelText: 'Нужно накопить (${_currency.symbol})',
+                      helperText: isEmergencyAuto
+                          ? 'Обновляется автоматически'
+                          : null,
                     ),
                     onChanged: (_) {
                       if (_error != null) setState(() => _error = null);
@@ -248,12 +391,29 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                         ),
                     ],
                     onChanged: (v) {
-                      if (v != null) setState(() => _currency = v);
+                      if (v != null) {
+                        setState(() {
+                          _currency = v;
+                          if (isEmergencyAuto) {
+                            final autoTarget = _autoEmergencyTargetIn(v);
+                            _targetCtrl.text = autoTarget > 0
+                                ? AppFormatters.editableNumber(autoTarget)
+                                : '';
+                          }
+                        });
+                      }
                     },
                   ),
                 ),
               ],
             ),
+            if (isEmergencyAuto && emergencyAutoTarget <= 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Добавьте регулярные расходы в разделе «Траты и налог» для авторасчёта подушки',
+                style: TextStyle(fontSize: 12, color: c.gold),
+              ),
+            ],
             if (currencyChanged) ...[
               const SizedBox(height: 6),
               Text(
@@ -273,6 +433,9 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                     decoration: InputDecoration(
                       labelText: 'Уже есть (${_currency.symbol})',
                     ),
+                    onChanged: (_) {
+                      if (_error != null) setState(() => _error = null);
+                    },
                   ),
                 ),
                 if (!widget.isEmergency) ...[
@@ -285,6 +448,9 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                         labelText: 'Доля дохода (%)',
                         hintText: 'Например, 20',
                       ),
+                      onChanged: (_) {
+                        if (_error != null) setState(() => _error = null);
+                      },
                     ),
                   ),
                 ],
@@ -315,7 +481,15 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
                       label: Text('$months мес.'),
                       onPressed: () => setState(() {
                         final n = DateTime.now();
-                        _deadline = DateTime(n.year, n.month + months, n.day);
+                        final totalMonths = (n.year * 12 + (n.month - 1)) + months;
+                        final targetYear = totalMonths ~/ 12;
+                        final targetMonth = (totalMonths % 12) + 1;
+                        final maxDay = DateTime(targetYear, targetMonth + 1, 0).day;
+                        _deadline = DateTime(
+                          targetYear,
+                          targetMonth,
+                          n.day > maxDay ? maxDay : n.day,
+                        );
                       }),
                     ),
                 ],
@@ -324,9 +498,17 @@ class _GoalEditorBodyState extends State<_GoalEditorBody> {
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Сделать главной целью'),
-                value: _isPrimary,
+                subtitle: isSoleRegularGoal
+                    ? Text(
+                        'Единственная цель всегда считается главной.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      )
+                    : null,
+                value: isSoleRegularGoal ? true : _isPrimary,
                 activeThumbColor: c.primary,
-                onChanged: (v) => setState(() => _isPrimary = v),
+                onChanged: isSoleRegularGoal
+                    ? null
+                    : (v) => setState(() => _isPrimary = v),
               ),
             ],
             if (_error != null) ...[
@@ -419,10 +601,19 @@ class _DepositSheetBodyState extends State<_DepositSheetBody> {
       setState(() => _error = 'Введите сумму больше 0.');
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.controller.addDepositToGoal(widget.goal, amt);
       if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось пополнить цель. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

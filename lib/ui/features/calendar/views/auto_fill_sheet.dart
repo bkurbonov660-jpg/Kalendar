@@ -131,9 +131,17 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
     );
 
     final existingShifts = widget.controller.shifts;
-    final confirmedInRange = generatedAll
-        .where((s) => existingShifts[s.dateKey]?.isConfirmed == true)
-        .length;
+    int confirmedInRange = 0;
+    int confirmedWithSplitInRange = 0;
+    for (final s in generatedAll) {
+      final existing = existingShifts[s.dateKey];
+      if (existing?.isConfirmed == true) {
+        confirmedInRange++;
+        if (existing!.hasAppliedSplit) {
+          confirmedWithSplitInRange++;
+        }
+      }
+    }
 
     final toSave = _skipConfirmed
         ? generatedAll
@@ -141,14 +149,24 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
             .toList()
         : generatedAll;
 
+    if (toSave.isEmpty) {
+      setState(() => _error = 'Все дни в периоде уже закрыты.');
+      return;
+    }
+
     if (!_skipConfirmed && confirmedInRange > 0) {
+      final content = confirmedWithSplitInRange > 0
+          ? 'В выбранном периоде уже закрыто смен: $confirmedInRange '
+              '(с начислениями в цели и подушку: $confirmedWithSplitInRange). '
+              'Они будут заменены новыми незакрытыми сменами: премии и заметки '
+              'сотрутся, а начисления в цели и подушку по этим сменам будут возвращены.'
+          : 'В выбранном периоде уже закрыто смен: $confirmedInRange. '
+              'Они будут заменены новыми незакрытыми сменами (премии и заметки сотрутся).';
       final proceed = await showDialog<bool>(
         context: context,
         builder: (dlgCtx) => AlertDialog(
           title: const Text('Перезаписать закрытые смены?'),
-          content: Text(
-            'В выбранном периоде уже закрыто смен: $confirmedInRange. Они будут заменены новыми незакрытыми сменами (премии и заметки сотрутся).',
-          ),
+          content: Text(content),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dlgCtx).pop(false),
@@ -164,22 +182,30 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
       if (proceed != true || !mounted) return;
     }
 
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
+      await widget.controller.saveShiftsBatch(
+        toSave,
+        status: _skipConfirmed && confirmedInRange > 0
+            ? 'Заполнено: ${toSave.length} (закрытых пропущено: $confirmedInRange)'
+            : 'Заполнено дней: ${toSave.length}',
+        reverseOverwrittenSplits: true,
+      );
       if (rate > 0) {
         await widget.controller.updateSettings(
           widget.controller.settings.copyWith(defaultShiftIncome: rate),
         );
       }
-      if (toSave.isNotEmpty) {
-        await widget.controller.saveShiftsBatch(
-          toSave,
-          status: _skipConfirmed && confirmedInRange > 0
-              ? 'Заполнено: ${toSave.length} (закрытых пропущено: $confirmedInRange)'
-              : 'Заполнено дней: ${toSave.length}',
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось сохранить график. Попробуйте ещё раз.',
         );
       }
-      if (mounted) Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -197,6 +223,24 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
     final endUtc = DateTime.utc(_endDate.year, _endDate.month, _endDate.day);
     final daysCount =
         endUtc.isBefore(startUtc) ? 0 : endUtc.difference(startUtc).inDays + 1;
+
+    final existingShifts = widget.controller.shifts;
+    int confirmedInRange = 0;
+    if (!endUtc.isBefore(startUtc)) {
+      var d = DateTime(_startDate.year, _startDate.month, _startDate.day);
+      final end = DateTime(_endDate.year, _endDate.month, _endDate.day);
+      while (!d.isAfter(end)) {
+        if (existingShifts[Shift.formatDateKey(d)]?.isConfirmed == true) {
+          confirmedInRange++;
+        }
+        d = DateTime(d.year, d.month, d.day + 1);
+      }
+    }
+    final toSaveCount = _skipConfirmed
+        ? (daysCount - confirmedInRange).clamp(0, daysCount)
+        : daysCount;
+    final allAlreadyConfirmed =
+        daysCount > 0 && _skipConfirmed && toSaveCount == 0;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -312,34 +356,44 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
                       runSpacing: 6,
                       children: [
                         for (int i = 0; i < _customCycle.length; i++)
-                          GestureDetector(
-                            onTap: () => setState(() {
-                              final nextIdx =
-                                  (_customCycle[i].index + 1) %
-                                  ShiftType.values.length;
-                              _customCycle[i] = ShiftType.values[nextIdx];
-                            }),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: c.card,
+                          Semantics(
+                            button: true,
+                            label:
+                                'День ${i + 1}: ${_customCycle[i].label}. Нажмите, чтобы сменить тип',
+                            child: Material(
+                              color: c.card,
+                              borderRadius: BorderRadius.circular(10),
+                              child: InkWell(
                                 borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: c.border),
-                              ),
-                              child: Text(
-                                '${i + 1}: ${_customCycle[i].shortLabel}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
+                                onTap: () => setState(() {
+                                  final nextIdx =
+                                      (_customCycle[i].index + 1) %
+                                      ShiftType.values.length;
+                                  _customCycle[i] = ShiftType.values[nextIdx];
+                                }),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: c.border),
+                                  ),
+                                  child: Text(
+                                    '${i + 1}: ${_customCycle[i].shortLabel}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         if (_customCycle.length < 14)
                           IconButton.filledTonal(
+                            tooltip: 'Добавить день',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.add, size: 18),
                             onPressed: () => setState(
@@ -348,6 +402,7 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
                           ),
                         if (_customCycle.length > 2)
                           IconButton.filledTonal(
+                            tooltip: 'Убрать день',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.remove, size: 18),
                             onPressed: () =>
@@ -369,13 +424,30 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
               contentPadding: EdgeInsets.zero,
               title: const Text('Не перезаписывать закрытые смены'),
               subtitle: Text(
-                'Сохранит ваши уже подтверждённые смены и премии',
+                confirmedInRange > 0
+                    ? 'Сохранит уже подтверждённые смены (в периоде: $confirmedInRange)'
+                    : 'Сохранит ваши уже подтверждённые смены и премии',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               value: _skipConfirmed,
               activeThumbColor: c.primary,
-              onChanged: (v) => setState(() => _skipConfirmed = v),
+              onChanged: (v) => setState(() {
+                _skipConfirmed = v;
+                _error = null;
+              }),
             ),
+
+            if (allAlreadyConfirmed) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Все дни в периоде уже закрыты',
+                style: TextStyle(
+                  color: c.gold,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
 
             if (_error != null) ...[
               const SizedBox(height: 6),
@@ -391,9 +463,9 @@ class _AutoFillSheetBodyState extends State<_AutoFillSheetBody> {
 
             const SizedBox(height: 14),
             FilledButton.icon(
-              onPressed: _busy ? null : _apply,
+              onPressed: _busy || toSaveCount == 0 ? null : _apply,
               icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-              label: Text('Заполнить ($daysCount дн.)'),
+              label: Text('Заполнить ($toSaveCount дн.)'),
             ),
           ],
         ),

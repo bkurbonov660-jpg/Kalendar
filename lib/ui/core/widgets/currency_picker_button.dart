@@ -84,10 +84,15 @@ class CurrencyPickerButton extends StatelessWidget {
                       style: Theme.of(sheetCtx).textTheme.titleLarge,
                     ),
                   ),
-                  Text(
-                    controller.rates.source,
-                    style: Theme.of(sheetCtx).textTheme.bodySmall,
-                    overflow: TextOverflow.ellipsis,
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      controller.rates.source,
+                      style: Theme.of(sheetCtx).textTheme.bodySmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                    ),
                   ),
                 ],
               ),

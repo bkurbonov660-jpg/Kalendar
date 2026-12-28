@@ -46,3 +46,19 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Signing keys, certificates, and secrets
+*.p12
+*.pfx
+*.pem
+*.key
+*.jks
+*.keystore
+key.properties
+.env
+.env.*
+
+# Local backups and release checksums
+*.ritm.json
+ritm_backup_*.json
+SHA256SUMS.txt

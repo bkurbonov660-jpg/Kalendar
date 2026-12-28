@@ -98,14 +98,28 @@ class ExpenseItem {
     if (id.isEmpty) {
       throw const FormatException('У расхода отсутствует идентификатор.');
     }
+    final isRecurring = _toBool(map['is_recurring']);
+    final rawDate = map['date']?.toString().trim();
+    final DateTime date;
+    if (rawDate != null && rawDate.isNotEmpty) {
+      final parsed = DateTime.tryParse(rawDate);
+      if (parsed == null) {
+        throw FormatException('Некорректная дата расхода: $rawDate');
+      }
+      date = parsed;
+    } else if (isRecurring) {
+      date = DateTime(2000, 1, 1);
+    } else {
+      throw const FormatException('У расхода отсутствует дата.');
+    }
     return ExpenseItem(
       id: id,
       title: (map['title'] ?? '').toString(),
       amount: _toNonNegFinite(map['amount']),
       currency: AppCurrency.fromCode(map['currency']?.toString()),
       category: ExpenseCategory.fromId(map['category']?.toString()),
-      isRecurring: _toBool(map['is_recurring']),
-      date: DateTime.tryParse(map['date']?.toString() ?? '') ?? DateTime.now(),
+      isRecurring: isRecurring,
+      date: date,
       isPaid: _toBool(map['is_paid']),
     );
   }

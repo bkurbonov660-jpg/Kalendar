@@ -18,7 +18,7 @@ import '../../help/views/legal_screen.dart';
 import 'converter_sheet.dart';
 import 'templates_screen.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.controller,
@@ -28,44 +28,76 @@ class SettingsScreen extends StatelessWidget {
   final AppController controller;
   final ValueChanged<int>? onNavigateTab;
 
-  Future<void> _exportBackup(BuildContext context) async {
-    final box = context.findRenderObject() as RenderBox?;
-    final origin = box != null ? box.localToGlobal(Offset.zero) & box.size : null;
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _isExporting = false;
+  bool _isChangingCurrency = false;
+
+  AppController get controller => widget.controller;
+
+  Future<void> _exportBackup(BuildContext tileContext) async {
+    if (_isExporting) return;
+
+    final renderObject = tileContext.findRenderObject();
+    final box = renderObject is RenderBox && renderObject.hasSize
+        ? renderObject
+        : null;
+    final rawOrigin = box != null
+        ? box.localToGlobal(Offset.zero) & box.size
+        : null;
+    final origin = rawOrigin != null && rawOrigin.width > 0 && rawOrigin.height > 0
+        ? rawOrigin
+        : null;
 
     final password = await showDialog<String>(
       context: context,
       builder: (_) => const _ExportBackupDialog(),
     );
-    if (password == null || !context.mounted) return;
+    if (password == null || !mounted) return;
 
     final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() => _isExporting = true);
+    Directory? dir;
+    var shareInvoked = false;
     try {
       final encrypted = await controller.exportBackupJson(password: password);
-      // Clean stale temp backup dirs from earlier exports before creating a new one.
-      final tempRoot = Directory.systemTemp;
       try {
-        await for (final entity in tempRoot.list()) {
-          if (entity is Directory &&
-              p.basename(entity.path).startsWith('ritm_backup_')) {
-            await entity.delete(recursive: true);
+        await for (final entry in Directory.systemTemp.list(followLinks: false)) {
+          if (entry is Directory &&
+              p.basename(entry.path).startsWith('ritm_backup_')) {
+            try {
+              await entry.delete(recursive: true);
+            } catch (_) {}
           }
         }
       } catch (_) {}
-
-      final dir = await tempRoot.createTemp('ritm_backup_');
+      dir = await Directory.systemTemp.createTemp('ritm_backup_');
       final now = DateTime.now();
       final stamp =
           '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final file = File(p.join(dir.path, 'ritm_backup_$stamp.ritm.json'));
       await file.writeAsString(encrypted, flush: true);
 
-      await SharePlus.instance.share(
+      shareInvoked = true;
+      final result = await SharePlus.instance.share(
         ShareParams(
           files: [XFile(file.path, mimeType: 'application/json')],
           subject: 'Зашифрованная копия Ritm (AES-256)',
           sharePositionOrigin: origin,
         ),
       );
+      if (result.status == ShareResultStatus.unavailable && mounted) {
+        messenger?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Не удалось открыть меню «Поделиться» на этом устройстве.',
+            ),
+          ),
+        );
+      }
     } catch (e) {
       messenger?.showSnackBar(
         SnackBar(
@@ -76,6 +108,15 @@ class SettingsScreen extends StatelessWidget {
           ),
         ),
       );
+    } finally {
+      if (!shareInvoked && dir != null) {
+        try {
+          if (await dir.exists()) {
+            await dir.delete(recursive: true);
+          }
+        } catch (_) {}
+      }
+      if (mounted) setState(() => _isExporting = false);
     }
   }
 
@@ -111,15 +152,20 @@ class SettingsScreen extends StatelessWidget {
     BuildContext context,
     AppCurrency nextCur,
   ) async {
+    if (_isChangingCurrency) return;
     final current = controller.settings.primaryCurrency;
     if (nextCur == current) return;
 
+    final messenger = ScaffoldMessenger.maybeOf(context);
     final action = await showDialog<String>(
       context: context,
       builder: (dlgCtx) => AlertDialog(
         title: Text('Сменить валюту на ${nextCur.code}?'),
         content: Text(
-          'Как поступить с уже введёнными ставками, сменами и шаблонами в ${current.code}?',
+          'Валюта смен, шаблонов и ставок изменится с ${current.code} на ${nextCur.code}. '
+          'Цели и расходы сохранят свои собственные валюты.\n\n'
+          'При выборе «Оставить числа как есть» числа в сменах, шаблонах и ставках '
+          'не пересчитаются, а будут просто перемаркированы в ${nextCur.code}.',
         ),
         actions: [
           TextButton(
@@ -137,11 +183,20 @@ class SettingsScreen extends StatelessWidget {
         ],
       ),
     );
-    if (action == null) return;
-    await controller.setPrimaryCurrency(
-      nextCur,
-      convertExisting: action == 'convert',
-    );
+    if (action == null || !mounted) return;
+    setState(() => _isChangingCurrency = true);
+    try {
+      await controller.setPrimaryCurrency(
+        nextCur,
+        convertExisting: action == 'convert',
+      );
+    } catch (_) {
+      messenger?.showSnackBar(
+        const SnackBar(content: Text('Не удалось сменить основную валюту.')),
+      );
+    } finally {
+      if (mounted) setState(() => _isChangingCurrency = false);
+    }
   }
 
   @override
@@ -316,9 +371,11 @@ class SettingsScreen extends StatelessWidget {
                     for (final cur in AppCurrency.values)
                       DropdownMenuItem(value: cur, child: Text(cur.code)),
                   ],
-                  onChanged: (v) {
-                    if (v != null) _changePrimaryCurrency(context, v);
-                  },
+                  onChanged: _isChangingCurrency
+                      ? null
+                      : (v) {
+                          if (v != null) _changePrimaryCurrency(context, v);
+                        },
                 ),
               ),
             ],
@@ -400,6 +457,12 @@ class SettingsScreen extends StatelessWidget {
                         hour: s.reminderHour,
                         minute: s.reminderMinute,
                       ),
+                      builder: (ctx, child) => MediaQuery(
+                        data: MediaQuery.of(ctx).copyWith(
+                          alwaysUse24HourFormat: true,
+                        ),
+                        child: child!,
+                      ),
                     );
                     if (picked != null && context.mounted) {
                       await controller.setReminderTime(picked.hour, picked.minute);
@@ -424,7 +487,7 @@ class SettingsScreen extends StatelessWidget {
                   onComplete: () => controller.setOnboardingDone(true),
                   onQuickAutoFill: () =>
                       showAutoFillSheet(context, controller: controller),
-                  onOpenCalendar: () => onNavigateTab?.call(1),
+                  onOpenCalendar: () => widget.onNavigateTab?.call(1),
                 ),
               ),
               _Div(c),
@@ -474,11 +537,28 @@ class SettingsScreen extends StatelessWidget {
           _SectionLabel('ДАННЫЕ И РЕЗЕРВНАЯ КОПИЯ'),
           _SettingsCard(
             children: [
-              ListTile(
-                leading: _BadgeIcon(Icons.enhanced_encryption_outlined, c.primary, c.primaryContainer),
-                title: const Text('Экспорт в JSON (AES-256)'),
-                subtitle: const Text('Защищено вашим паролем'),
-                onTap: () => _exportBackup(context),
+              Builder(
+                builder: (tileCtx) => ListTile(
+                  leading: _BadgeIcon(
+                    Icons.enhanced_encryption_outlined,
+                    c.primary,
+                    c.primaryContainer,
+                  ),
+                  title: const Text('Экспорт в JSON (AES-256)'),
+                  subtitle: Text(
+                    _isExporting
+                        ? 'Шифрование резервной копии…'
+                        : 'Защищено вашим паролем',
+                  ),
+                  trailing: _isExporting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : null,
+                  onTap: _isExporting ? null : () => _exportBackup(tileCtx),
+                ),
               ),
               _Div(c),
               ListTile(
@@ -572,6 +652,7 @@ class _ExportBackupDialog extends StatefulWidget {
 class _ExportBackupDialogState extends State<_ExportBackupDialog> {
   final TextEditingController _passCtrl = TextEditingController();
   final TextEditingController _confirmCtrl = TextEditingController();
+  bool _obscure = true;
   String? _err;
 
   @override
@@ -584,6 +665,10 @@ class _ExportBackupDialogState extends State<_ExportBackupDialog> {
   void _submit() {
     final p1 = _passCtrl.text;
     final p2 = _confirmCtrl.text;
+    if (p1.trim().isEmpty) {
+      setState(() => _err = 'Пароль не может состоять только из пробелов.');
+      return;
+    }
     if (p1.length < 6) {
       setState(() => _err = 'Минимум 6 символов.');
       return;
@@ -610,8 +695,19 @@ class _ExportBackupDialogState extends State<_ExportBackupDialog> {
             const SizedBox(height: 12),
             TextField(
               controller: _passCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Пароль'),
+              obscureText: _obscure,
+              decoration: InputDecoration(
+                labelText: 'Пароль',
+                suffixIcon: IconButton(
+                  tooltip: _obscure ? 'Показать пароль' : 'Скрыть пароль',
+                  icon: Icon(
+                    _obscure
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                  onPressed: () => setState(() => _obscure = !_obscure),
+                ),
+              ),
               onChanged: (_) {
                 if (_err != null) setState(() => _err = null);
               },
@@ -619,7 +715,7 @@ class _ExportBackupDialogState extends State<_ExportBackupDialog> {
             const SizedBox(height: 8),
             TextField(
               controller: _confirmCtrl,
-              obscureText: true,
+              obscureText: _obscure,
               decoration: const InputDecoration(labelText: 'Повторите пароль'),
               onChanged: (_) {
                 if (_err != null) setState(() => _err = null);
@@ -658,9 +754,14 @@ class _ImportBackupDialog extends StatefulWidget {
 }
 
 class _ImportBackupDialogState extends State<_ImportBackupDialog> {
+  static final RegExp _encFormatPattern = RegExp(
+    r'"format"\s*:\s*"ritm-backup-enc"',
+  );
+
   final TextEditingController _textCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
   bool _needsPassword = false;
+  bool _obscure = true;
   bool _busy = false;
   String? _err;
 
@@ -718,6 +819,13 @@ class _ImportBackupDialogState extends State<_ImportBackupDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Text(
+              'Восстановление заменит текущие данные в разделах, присутствующих в копии.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: context.ritm.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _textCtrl,
               maxLines: 5,
@@ -726,7 +834,7 @@ class _ImportBackupDialogState extends State<_ImportBackupDialog> {
                 hintText: 'Вставьте зашифрованную копию Ritm...',
               ),
               onChanged: (val) {
-                final enc = val.contains('"ritm-backup-enc"');
+                final enc = _encFormatPattern.hasMatch(val);
                 if (enc != _needsPassword || _err != null) {
                   setState(() {
                     _needsPassword = enc;
@@ -739,10 +847,19 @@ class _ImportBackupDialogState extends State<_ImportBackupDialog> {
               const SizedBox(height: 10),
               TextField(
                 controller: _passCtrl,
-                obscureText: true,
+                obscureText: _obscure,
                 enabled: !_busy,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Пароль от резервной копии',
+                  suffixIcon: IconButton(
+                    tooltip: _obscure ? 'Показать пароль' : 'Скрыть пароль',
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  ),
                 ),
                 onChanged: (_) {
                   if (_err != null) setState(() => _err = null);
@@ -848,6 +965,7 @@ class _AutoSplitSheetState extends State<_AutoSplitSheet> {
   late double _mainPct;
   late double _emgPct;
   bool _busy = false;
+  String? _error;
 
   @override
   void initState() {
@@ -860,7 +978,10 @@ class _AutoSplitSheetState extends State<_AutoSplitSheet> {
 
   Future<void> _save() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     final mainRounded = _mainPct.round().clamp(0, 100);
     final emgRounded = _emgPct.round().clamp(0, 100 - mainRounded);
     final expRounded = (100 - mainRounded - emgRounded).clamp(0, 100);
@@ -875,7 +996,12 @@ class _AutoSplitSheetState extends State<_AutoSplitSheet> {
       );
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'Не удалось сохранить правило. Попробуйте ещё раз.';
+        });
+      }
     }
   }
 
@@ -912,10 +1038,13 @@ class _AutoSplitSheetState extends State<_AutoSplitSheet> {
               min: 0,
               max: 100,
               divisions: 20,
-              onChanged: (v) => setState(() {
-                _mainPct = v.clamp(0.0, 100.0);
-                if (_mainPct + _emgPct > 100) _emgPct = 100 - _mainPct;
-              }),
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() {
+                      _mainPct = v.clamp(0.0, 100.0);
+                      if (_mainPct + _emgPct > 100) _emgPct = 100 - _mainPct;
+                      _error = null;
+                    }),
             ),
             Text('Подушка: ${_emgPct.round()}%'),
             Slider(
@@ -923,15 +1052,25 @@ class _AutoSplitSheetState extends State<_AutoSplitSheet> {
               min: 0,
               max: 100,
               divisions: 20,
-              onChanged: (v) => setState(() {
-                _emgPct = v.clamp(0.0, 100.0);
-                if (_mainPct + _emgPct > 100) _mainPct = 100 - _emgPct;
-              }),
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() {
+                      _emgPct = v.clamp(0.0, 100.0);
+                      if (_mainPct + _emgPct > 100) _mainPct = 100 - _emgPct;
+                      _error = null;
+                    }),
             ),
             Text(
               'На жизнь / расходы: ${expPct.round()}%',
               style: Theme.of(context).textTheme.titleMedium,
             ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(color: context.ritm.danger, fontSize: 12.5),
+              ),
+            ],
             const SizedBox(height: 14),
             FilledButton(
               onPressed: _busy ? null : _save,

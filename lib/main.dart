@@ -1,5 +1,5 @@
-import 'package:flutter_localizations/flutter_localizations.dart'
-    show GlobalWidgetsLocalizations;
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +13,13 @@ import 'ui/features/shell/app_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    debugPrint('FlutterError: ${details.exception.runtimeType}');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('PlatformDispatcher error: ${error.runtimeType}');
+    return true;
+  };
   try {
     await initializeDateFormatting('ru_RU');
   } catch (_) {
@@ -37,35 +44,59 @@ class RitmApp extends StatefulWidget {
 }
 
 class _RitmAppState extends State<RitmApp> {
+  late ThemeMode _themeMode;
+
   @override
   void initState() {
     super.initState();
-    widget.controller.initialize();
+    _themeMode = widget.controller.settings.themeMode;
+    widget.controller.addListener(_onControllerChanged);
+    if (!widget.controller.hasInitialized) {
+      widget.controller.initialize();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RitmApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _themeMode = widget.controller.settings.themeMode;
+      widget.controller.addListener(_onControllerChanged);
+      if (!widget.controller.hasInitialized) {
+        widget.controller.initialize();
+      }
+    }
+  }
+
+  void _onControllerChanged() {
+    final next = widget.controller.settings.themeMode;
+    if (next != _themeMode && mounted) {
+      setState(() => _themeMode = next);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.controller,
-      builder: (context, _) {
-        return MaterialApp(
-          title: 'Ritm',
-          debugShowCheckedModeBanner: false,
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
-          themeMode: widget.controller.settings.themeMode,
-          locale: const Locale('ru', 'RU'),
-          supportedLocales: const [
-            Locale('ru', 'RU'),
-            Locale('en', 'US'),
-          ],
-          localizationsDelegates: const [
-            ...GlobalMaterialLocalizations.delegates,
-            GlobalWidgetsLocalizations.delegate,
-          ],
-          home: AppShell(controller: widget.controller),
-        );
-      },
+    return MaterialApp(
+      title: 'Ritm',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: _themeMode,
+      locale: const Locale('ru', 'RU'),
+      supportedLocales: const [
+        Locale('ru', 'RU'),
+        Locale('en', 'US'),
+      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      home: AppShell(controller: widget.controller),
     );
   }
 }

@@ -28,22 +28,72 @@ class _ExpensesTabState extends State<ExpensesTab> {
     super.initState();
     _lastSyncedTaxRate = widget.controller.settings.customTaxRate;
     _customTaxCtrl = TextEditingController(
-      text: AppFormatters.editableNumber(_lastSyncedTaxRate * 100),
+      text: AppFormatters.editableNumber(
+        _lastSyncedTaxRate * 100,
+        keepZero: true,
+      ),
     );
+    _taxFocus.addListener(_onTaxFocusChanged);
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ExpensesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _syncTaxControllerIfExternal(widget.controller.settings.customTaxRate);
+    }
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    _taxFocus.removeListener(_onTaxFocusChanged);
     _customTaxCtrl.dispose();
     _taxFocus.dispose();
     super.dispose();
   }
 
+  void _onControllerChanged() {
+    _syncTaxControllerIfExternal(widget.controller.settings.customTaxRate);
+  }
+
+  void _onTaxFocusChanged() {
+    if (!_taxFocus.hasFocus) {
+      final val = _customTaxCtrl.text.trim();
+      final parsed = AppFormatters.parseAmount(val);
+      if (val.isEmpty || parsed == null || parsed > 85) {
+        final fallback = AppFormatters.editableNumber(
+          _lastSyncedTaxRate * 100,
+          keepZero: true,
+        );
+        _customTaxCtrl.text = fallback;
+        if (_taxError != null && mounted) {
+          setState(() => _taxError = null);
+        }
+      }
+      _syncTaxControllerIfExternal(widget.controller.settings.customTaxRate);
+    }
+  }
+
   void _syncTaxControllerIfExternal(double currentRate) {
     if (!_taxFocus.hasFocus && (currentRate - _lastSyncedTaxRate).abs() > 0.0001) {
       _lastSyncedTaxRate = currentRate;
-      _customTaxCtrl.text = AppFormatters.editableNumber(currentRate * 100);
-      _taxError = null;
+      final text = AppFormatters.editableNumber(
+        currentRate * 100,
+        keepZero: true,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _taxFocus.hasFocus) return;
+        if (_customTaxCtrl.text != text) {
+          _customTaxCtrl.text = text;
+        }
+        if (_taxError != null) {
+          setState(() => _taxError = null);
+        }
+      });
     }
   }
 
@@ -95,8 +145,6 @@ class _ExpensesTabState extends State<ExpensesTab> {
     final cur = ctrl.activeCurrency;
     final plan = ctrl.plan;
 
-    _syncTaxControllerIfExternal(s.customTaxRate);
-
     final periodInfo = ctrl.incomeForTaxPeriodDetailed(s.taxPeriod);
     final periodIncome = periodInfo.amount;
     final taxRate = s.effectiveTaxRate;
@@ -145,7 +193,13 @@ class _ExpensesTabState extends State<ExpensesTab> {
                 ),
                 segments: [
                   for (final p in TaxPeriod.values)
-                    ButtonSegment(value: p, label: Text(p.label)),
+                    ButtonSegment(
+                      value: p,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(p.label, maxLines: 1),
+                      ),
+                    ),
                 ],
                 selected: {s.taxPeriod},
                 onSelectionChanged: (sel) => ctrl.setTaxPeriod(sel.first),
@@ -379,7 +433,7 @@ class _ExpensesTabState extends State<ExpensesTab> {
                     ),
                   ),
                   subtitle: Text(
-                    '${e.category.label} · ${e.isPaid ? 'Закрыта' : 'Не закрыта'}',
+                    '${e.category.label} · ${AppFormatters.dayMonth(e.date)} · ${e.isPaid ? 'Закрыта' : 'Не закрыта'}',
                     style: TextStyle(
                       color: e.isPaid ? c.primary : c.warmAccent,
                       fontSize: 12,

@@ -252,13 +252,19 @@ class ShiftCalculator {
       if (done) {
         completedInc += inc;
       }
+      final today = DateTime(clock.year, clock.month, clock.day);
       final hasExplicitMoney =
           s.income != 0 || s.bonus != 0 || s.overtime != 0 || s.penalty != 0;
       if (inc > 0) {
         knownIncSum += inc;
         knownIncCnt++;
       } else if (!s.isConfirmed && !hasExplicitMoney) {
-        futureNoIncomeCnt++;
+        final start = s.startDateTime;
+        final isFutureOrCurrent =
+            start != null ? !start.isBefore(clock) : !d.isBefore(today);
+        if (isFutureOrCurrent) {
+          futureNoIncomeCnt++;
+        }
       }
     }
 
@@ -322,26 +328,44 @@ class ShiftCalculator {
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
+    Shift? active;
+    DateTime? activeStart;
+    DateTime? activeEnd;
     Shift? closest;
     DateTime? closestStart;
 
     for (final s in shifts.values) {
       if (!s.type.isWorking || s.isConfirmed) continue;
       if (s.isInProgressAt(clock)) {
+        final start = s.startDateTime;
         final end = s.endDateTime;
-        if (end != null) {
-          return (shift: s, isActive: true, targetTime: end);
+        if (start != null && end != null) {
+          if (activeStart == null ||
+              start.isAfter(activeStart) ||
+              (start.isAtSameMomentAs(activeStart) &&
+                  s.dateKey.compareTo(active!.dateKey) > 0)) {
+            active = s;
+            activeStart = start;
+            activeEnd = end;
+          }
         }
+        continue;
       }
       final start = s.startDateTime;
       if (start != null && start.isAfter(clock)) {
-        if (closestStart == null || start.isBefore(closestStart)) {
+        if (closestStart == null ||
+            start.isBefore(closestStart) ||
+            (start.isAtSameMomentAs(closestStart) &&
+                s.dateKey.compareTo(closest!.dateKey) < 0)) {
           closestStart = start;
           closest = s;
         }
       }
     }
 
+    if (active != null && activeEnd != null) {
+      return (shift: active, isActive: true, targetTime: activeEnd);
+    }
     if (closest == null || closestStart == null) return null;
     return (shift: closest, isActive: false, targetTime: closestStart);
   }
@@ -520,7 +544,7 @@ class ShiftCalculator {
     final dailyShare = (recent30DayIncome / 30.0) * (safePct / 100.0);
     if (!dailyShare.isFinite || dailyShare <= 0) return null;
     final est = remaining / dailyShare;
-    if (!est.isFinite) return null;
+    if (!est.isFinite || est <= 0 || est >= 1e9) return null;
     return math.max(1, est.ceil());
   }
 }

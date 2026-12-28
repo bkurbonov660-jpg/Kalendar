@@ -29,6 +29,7 @@
 		<string>ru</string>
 		<string>en</string>
 	</array>
+	<!-- Confirm Apple export compliance before App Store submission (uses pure-Dart package:cryptography AES-256-GCM / PBKDF2-HMAC-SHA256). -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>

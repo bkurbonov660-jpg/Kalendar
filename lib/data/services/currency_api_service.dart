@@ -10,6 +10,8 @@ class CurrencyApiService {
 
   final http.Client _client;
 
+  static const int _maxResponseBytes = 2 * 1024 * 1024;
+
   static final Uri _cbrUri =
       Uri.parse('https://www.cbr-xml-daily.ru/daily_json.js');
   static final Uri _erApiUri =
@@ -20,8 +22,11 @@ class CurrencyApiService {
       final response =
           await _client.get(_cbrUri).timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
-        final snapshot = parseCbrJson(response.body);
-        if (snapshot != null) return snapshot;
+        final rawBody = _decodeUtf8Body(response);
+        if (rawBody != null) {
+          final snapshot = parseCbrJson(rawBody);
+          if (snapshot != null) return snapshot;
+        }
       }
     } catch (_) {
       // Fall through to secondary API.
@@ -31,8 +36,11 @@ class CurrencyApiService {
       final response =
           await _client.get(_erApiUri).timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
-        final snapshot = parseErApiJson(response.body);
-        if (snapshot != null) return snapshot;
+        final rawBody = _decodeUtf8Body(response);
+        if (rawBody != null) {
+          final snapshot = parseErApiJson(rawBody);
+          if (snapshot != null) return snapshot;
+        }
       }
     } catch (_) {
       // Handled by caller fallback.
@@ -43,6 +51,15 @@ class CurrencyApiService {
     );
   }
 
+  static String? _decodeUtf8Body(http.Response response) {
+    if (response.bodyBytes.length > _maxResponseBytes) return null;
+    try {
+      return utf8.decode(response.bodyBytes);
+    } on FormatException {
+      return null;
+    }
+  }
+
   static double? _parsePositiveFinite(dynamic raw) {
     final v = raw is num ? raw.toDouble() : double.tryParse(raw?.toString() ?? '');
     if (v == null || !v.isFinite || v <= 0) return null;
@@ -50,7 +67,13 @@ class CurrencyApiService {
   }
 
   static ExchangeRateSnapshot? parseCbrJson(String rawBody) {
-    final decoded = jsonDecode(rawBody);
+    if (rawBody.length > _maxResponseBytes) return null;
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(rawBody);
+    } on FormatException {
+      return null;
+    }
     if (decoded is! Map<String, dynamic>) return null;
     final valute = decoded['Valute'];
     if (valute is! Map<String, dynamic>) return null;
@@ -61,9 +84,9 @@ class CurrencyApiService {
       if (currency == AppCurrency.rub) continue;
       final entry = valute[currency.code];
       if (entry is Map) {
-        final nominal = _parsePositiveFinite(entry['Nominal']) ?? 1.0;
+        final nominal = _parsePositiveFinite(entry['Nominal']);
         final value = _parsePositiveFinite(entry['Value']);
-        if (value != null) {
+        if (nominal != null && value != null) {
           final rate = value / nominal;
           if (rate.isFinite && rate > 0) {
             rates[currency] = rate;
@@ -71,7 +94,6 @@ class CurrencyApiService {
           }
         }
       }
-      rates.putIfAbsent(currency, () => currency.defaultRubPerUnit);
     }
 
     if (parsedCount == 0) return null;
@@ -85,8 +107,17 @@ class CurrencyApiService {
   }
 
   static ExchangeRateSnapshot? parseErApiJson(String rawBody) {
-    final decoded = jsonDecode(rawBody);
+    if (rawBody.length > _maxResponseBytes) return null;
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(rawBody);
+    } on FormatException {
+      return null;
+    }
     if (decoded is! Map<String, dynamic>) return null;
+    if (decoded['result'] != 'success' || decoded['base_code'] != 'RUB') {
+      return null;
+    }
     final map = decoded['rates'];
     if (map is! Map<String, dynamic>) return null;
 
@@ -100,10 +131,8 @@ class CurrencyApiService {
         if (rate.isFinite && rate > 0) {
           rates[currency] = rate;
           parsedCount++;
-          continue;
         }
       }
-      rates[currency] = currency.defaultRubPerUnit;
     }
 
     if (parsedCount == 0) return null;

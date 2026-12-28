@@ -142,13 +142,32 @@ class FinanceCalculator {
     final nMain = sum > 0 ? safeMain / sum : 0.5;
     final nEmergency = sum > 0 ? safeEmergency / sum : 0.2;
 
-    final mainAmt = safeAmount * nMain;
-    final emergencyAmt = safeAmount * nEmergency;
-    final expensesAmt = math.max(0.0, safeAmount - mainAmt - emergencyAmt);
+    double mainAmt = safeAmount * nMain;
+    double emergencyAmt = safeAmount * nEmergency;
+    double expensesAmt =
+        (sum > 0 && safeExpenses == 0)
+            ? 0.0
+            : math.max(0.0, safeAmount - mainAmt - emergencyAmt);
+    if (sum > 0 && safeExpenses == 0) {
+      if (safeEmergency > 0) {
+        emergencyAmt = math.max(0.0, safeAmount - mainAmt);
+      } else if (safeMain > 0) {
+        mainAmt = safeAmount;
+        emergencyAmt = 0.0;
+      }
+    }
 
-    final mainPct = (nMain * 100).round().clamp(0, 100);
-    final emPct = (nEmergency * 100).round().clamp(0, 100 - mainPct);
-    final expPct = math.max(0, 100 - mainPct - emPct);
+    int mainPct = (nMain * 100).round().clamp(0, 100);
+    int emPct = (nEmergency * 100).round().clamp(0, 100 - mainPct);
+    int expPct = math.max(0, 100 - mainPct - emPct);
+    if (sum > 0 && safeExpenses == 0 && expPct > 0) {
+      if (safeEmergency >= safeMain) {
+        emPct += expPct;
+      } else {
+        mainPct += expPct;
+      }
+      expPct = 0;
+    }
 
     return IncomeSplitBreakdown(
       totalAmount: safeAmount,
@@ -251,14 +270,13 @@ class FinanceCalculator {
     final hasCustomEmergency =
         emergencyGoals.isNotEmpty && settings.emergencyUseCustomTarget;
 
+    final targetMonths = math.max(1, settings.emergencyMonthsTarget);
     final recommendedEmergency = emergencyGoals.isEmpty
-        ? (!hasActivePlan
-              ? 0.0
-              : recurringMonthly * settings.emergencyMonthsTarget)
+        ? (!hasActivePlan ? 0.0 : recurringMonthly * targetMonths)
         : (hasCustomEmergency
               ? emergencyTargetFromGoals
               : (recurringMonthly > 0
-                    ? recurringMonthly * settings.emergencyMonthsTarget
+                    ? recurringMonthly * targetMonths
                     : emergencyTargetFromGoals));
 
     final emergencyRemaining =
@@ -333,7 +351,7 @@ class FinanceCalculator {
 
   static List<GoalMilestone> milestonesFor(double progress) {
     final safe = progress.isFinite ? progress : 0.0;
-    final pct = (safe * 100).floor();
+    final pct = safe > 0 ? (safe * 100 + 1e-9).floor() : 0;
     return [
       GoalMilestone(percent: 10, title: 'Старт', reached: pct >= 10),
       GoalMilestone(percent: 25, title: 'Четверть', reached: pct >= 25),

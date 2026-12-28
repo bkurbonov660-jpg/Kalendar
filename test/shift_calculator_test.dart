@@ -68,6 +68,30 @@ void main() {
       final cleared = restored.copyWith(clearAppliedSplit: true);
       expect(cleared.hasAppliedSplit, isFalse);
     });
+
+    test('fromMap defaults missing times by ShiftType and handoff is half-open', () {
+      final night = Shift.fromMap({'date_key': '2026-12-10', 'type': 'night'});
+      expect(night.startTime, '20:00');
+      expect(night.endTime, '08:00');
+      expect(night.durationHours, 12.0);
+      expect(night.isInProgressAt(DateTime(2026, 12, 11, 8, 0)), isFalse);
+
+      final day = Shift.fromMap({'date_key': '2026-12-11', 'type': 'day'});
+      expect(day.startTime, '08:00');
+      expect(day.endTime, '20:00');
+      expect(day.isInProgressAt(DateTime(2026, 12, 11, 8, 0)), isTrue);
+
+      const zeroDay = Shift(
+        dateKey: '2026-12-12',
+        type: ShiftType.day,
+        startTime: '00:00',
+        endTime: '00:00',
+      );
+      expect(zeroDay.durationHours, 0.0);
+
+      final full = Shift.fromMap({'date_key': '2026-12-13', 'type': '24h'});
+      expect(full.durationHours, 24.0);
+    });
   });
 
   group('ShiftCalculator', () {

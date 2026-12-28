@@ -23,9 +23,11 @@ flutter test
 flutter build apk --release
 ```
 
+Для локальной релизной сборки настройте `android/key.properties` или переменные окружения `ANDROID_KEYSTORE_PATH`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` (либо передайте `-PallowDebugSigning=true` для тестовой сборки с debug-подписью).
+
 Готовые универсальные APK автоматически собираются GitHub Actions (`.github/workflows/release-apk.yml`): артефакт доступен после каждого пуша в `main`, а релиз публикуется при создании тега `v*`.
 
-## Подпись, шифрование и защита (v1.0.0)
+## Подпись, шифрование и защита (v1.0.0+5)
 
 - **Шифрование данных на устройстве**: все смены, цели, расходы, шаблоны и настройки хранятся в `encrypted_store` с шифрованием **AES-256-GCM** и скрытыми ключами **HMAC-SHA256** (мастер-ключ в Android Keystore / iOS Keychain).
 - **Зашифрованный бэкап**: экспорт и импорт копий защищены паролем (**PBKDF2-HMAC-SHA256**, 120 000 итераций + **AES-256-GCM**).

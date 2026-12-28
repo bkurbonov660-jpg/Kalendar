@@ -37,8 +37,9 @@ class _WhatIfBody extends StatefulWidget {
 }
 
 class _WhatIfBodyState extends State<_WhatIfBody> {
-  double _multiplier = 1.25;
+  double _multiplier = 1.3;
   bool _busy = false;
+  String? _error;
 
   @override
   Widget build(BuildContext context) {
@@ -53,14 +54,17 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
       rates: ctrl.rates,
     );
     final isDone = goal.isCompleted || remaining <= 0 || req.daily <= 0;
+    final isOverdue = !isDone && goal.isOverdue();
+    final currentDays = goal.daysLeft();
+    final canAccelerate = !isDone && !isOverdue && currentDays > 1;
     final baseDaily = isDone ? 0.0 : req.daily;
     final newDaily = baseDaily * _multiplier;
-    final currentDays = goal.daysLeft();
     final newDays = isDone || newDaily <= 0
         ? 0
         : math.max(1, (remaining / newDaily).ceil());
-    final savedDays = isDone ? 0 : math.max(0, currentDays - newDays);
-    final newDeadline = DateTime.now().add(Duration(days: newDays));
+    final savedDays = !canAccelerate ? 0 : math.max(0, currentDays - newDays);
+    final now = DateTime.now();
+    final newDeadline = DateTime(now.year, now.month, now.day + newDays);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -82,7 +86,11 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
             Text(
               isDone
                   ? 'Эта цель уже выполнена — ускорять её больше не нужно.'
-                  : 'Подвиньте ползунок и посмотрите, на сколько дней раньше цель закроется.',
+                  : (isOverdue
+                        ? 'Срок цели уже прошёл — обновите дату в редакторе цели.'
+                        : (!canAccelerate
+                              ? 'До срока остался 1 день — ускорить дату нельзя. Перенесите срок позже или пополните цель.'
+                              : 'Подвиньте ползунок и посмотрите, на сколько дней раньше цель закроется.')),
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 16),
@@ -97,19 +105,21 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
                   Text(
                     isDone
                         ? 'Цель достигнута!'
-                        : (savedDays > 0
-                            ? 'Быстрее на ${AppFormatters.daysRu(savedDays)}'
-                            : 'Текущий темп'),
+                        : (isOverdue
+                              ? 'Срок цели прошёл'
+                              : (savedDays > 0
+                                    ? 'Быстрее на ${AppFormatters.daysRu(savedDays)}'
+                                    : 'Текущий темп')),
                     style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w800,
                       color: c.gold,
                     ),
                   ),
-                  if (!isDone) ...[
+                  if (!isDone && !isOverdue) ...[
                     const SizedBox(height: 4),
                     Text(
-                      '${AppFormatters.money(newDaily, cur)}/день · готово ${AppFormatters.date(newDeadline)}',
+                      '${AppFormatters.money(canAccelerate ? newDaily : baseDaily, cur)}/день · готово ${AppFormatters.date(canAccelerate ? newDeadline : DateTime(now.year, now.month, now.day + currentDays))}',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 13.5,
@@ -121,7 +131,7 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
                 ],
               ),
             ),
-            if (!isDone) ...[
+            if (canAccelerate) ...[
               const SizedBox(height: 12),
               Slider(
                 value: _multiplier,
@@ -130,7 +140,10 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
                 divisions: 15,
                 activeColor: c.goldBar,
                 label: '${(_multiplier * 100).round()}%',
-                onChanged: (v) => setState(() => _multiplier = v),
+                onChanged: (v) => setState(() {
+                  _multiplier = v;
+                  _error = null;
+                }),
               ),
               Row(
                 children: [
@@ -152,25 +165,49 @@ class _WhatIfBodyState extends State<_WhatIfBody> {
                 ],
               ),
             ],
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: TextStyle(
+                  color: c.danger,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
             const SizedBox(height: 18),
             FilledButton(
               onPressed: _busy
                   ? null
-                  : (isDone || savedDays <= 0
+                  : (!canAccelerate || savedDays <= 0
                       ? () => Navigator.of(context).pop()
                       : () async {
-                          setState(() => _busy = true);
+                          final nav = Navigator.of(context);
+                          setState(() {
+                            _busy = true;
+                            _error = null;
+                          });
                           try {
                             await ctrl.saveGoal(
                               goal.copyWith(deadline: newDeadline),
                             );
-                            if (context.mounted) Navigator.of(context).pop();
+                            if (mounted) nav.pop();
+                          } catch (_) {
+                            if (mounted) {
+                              setState(
+                                () => _error =
+                                    'Не удалось обновить дату цели. Попробуйте ещё раз.',
+                              );
+                            }
                           } finally {
                             if (mounted) setState(() => _busy = false);
                           }
                         }),
               child: Text(
-                isDone || savedDays <= 0 ? 'Закрыть' : 'Применить новую дату',
+                !canAccelerate || savedDays <= 0
+                    ? 'Закрыть'
+                    : 'Применить новую дату',
               ),
             ),
           ],

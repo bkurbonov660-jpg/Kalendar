@@ -61,12 +61,19 @@ class ShiftTemplate {
     final parsedIncome = rawIncome is num
         ? rawIncome.toDouble()
         : double.tryParse(rawIncome?.toString() ?? '');
+    final type = ShiftType.fromId(map['type']?.toString());
+    final rawStart = map['start_time']?.toString().trim();
+    final rawEnd = map['end_time']?.toString().trim();
     return ShiftTemplate(
       id: id,
       name: (map['name'] ?? 'Смена').toString(),
-      type: ShiftType.fromId(map['type']?.toString()),
-      startTime: (map['start_time'] ?? '08:00').toString(),
-      endTime: (map['end_time'] ?? '20:00').toString(),
+      type: type,
+      startTime: (rawStart != null && rawStart.isNotEmpty)
+          ? rawStart
+          : type.defaultStart,
+      endTime: (rawEnd != null && rawEnd.isNotEmpty)
+          ? rawEnd
+          : type.defaultEnd,
       defaultIncome:
           (parsedIncome != null && parsedIncome.isFinite && parsedIncome >= 0)
               ? parsedIncome

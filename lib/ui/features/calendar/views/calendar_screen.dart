@@ -118,18 +118,17 @@ class _CalendarScreenState extends State<CalendarScreen> {
       now: now,
     );
 
-    final hasBoth =
-        monthStats.earnedIncome > 0 && monthStats.plannedIncome > 0;
+    final hasEarned = monthStats.earnedIncome != 0;
+    final hasPlanned = monthStats.plannedIncome != 0;
+    final hasBoth = hasEarned && hasPlanned;
     final thirdLabel = hasBoth
         ? 'Факт / План'
-        : (monthStats.earnedIncome > 0 ? 'Получено' : 'План');
+        : (hasEarned ? 'Получено' : 'План');
     final thirdValue = hasBoth
-        ? '${AppFormatters.cellMoney(ctrl.convertFromPrimary(monthStats.earnedIncome))} / ${AppFormatters.cellMoney(ctrl.convertFromPrimary(monthStats.plannedIncome))}'
+        ? '${AppFormatters.cellMoney(ctrl.convertFromPrimary(monthStats.earnedIncome))} / ${AppFormatters.cellMoney(ctrl.convertFromPrimary(monthStats.plannedIncome))}\u00A0${cur.symbol}'
         : AppFormatters.moneyCompact(
             ctrl.convertFromPrimary(
-              monthStats.earnedIncome > 0
-                  ? monthStats.earnedIncome
-                  : monthStats.plannedIncome,
+              hasEarned ? monthStats.earnedIncome : monthStats.plannedIncome,
             ),
             cur,
           );
@@ -206,8 +205,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                           child: _MiniChip(
                             label: thirdLabel,
                             value: thirdValue,
-                            color: monthStats.earnedIncome > 0
-                                ? c.primary
+                            color: hasEarned
+                                ? (monthStats.earnedIncome < 0
+                                      ? c.danger
+                                      : c.primary)
                                 : c.teal,
                           ),
                         ),
@@ -531,6 +532,122 @@ class _SelectedDayPanel extends StatelessWidget {
     final cur = controller.activeCurrency;
     final s = shift;
 
+    final actionWidgets = <Widget>[
+      if (onClose != null) ...[
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: c.goldBar,
+            foregroundColor: c.onGold,
+            minimumSize: const Size(0, 38),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+          ),
+          onPressed: onClose,
+          child: const Text('Закрыть', maxLines: 1),
+        ),
+        IconButton(
+          tooltip: 'Изменить',
+          visualDensity: VisualDensity.compact,
+          onPressed: onEdit,
+          icon: Icon(Icons.edit_outlined, size: 19, color: c.textSecondary),
+        ),
+      ] else ...[
+        if (onDelete != null)
+          IconButton(
+            tooltip: 'Удалить',
+            visualDensity: VisualDensity.compact,
+            onPressed: onDelete,
+            icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.danger),
+          ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 38),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+          ),
+          onPressed: onEdit,
+          child: Text(s == null ? 'Добавить' : 'Правка', maxLines: 1),
+        ),
+      ],
+    ];
+
+    final summaryInfo = Row(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: s == null
+                ? c.cardTint
+                : (s.isConfirmed
+                      ? c.primaryContainer
+                      : switch (s.type) {
+                          ShiftType.day => c.tealContainer,
+                          ShiftType.night => c.primaryContainer,
+                          ShiftType.fullDay => c.goldContainer,
+                          ShiftType.off => c.cardTint,
+                        }),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Icon(
+            s?.isConfirmed == true
+                ? Icons.check_circle_rounded
+                : (s?.type.icon ?? Icons.add_rounded),
+            color: s == null
+                ? c.textSecondary
+                : (s.isConfirmed
+                      ? c.primary
+                      : switch (s.type) {
+                          ShiftType.day => c.teal,
+                          ShiftType.night => c.primary,
+                          ShiftType.fullDay => c.gold,
+                          ShiftType.off => c.textSecondary,
+                        }),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                AppFormatters.dayFullMonth(date),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 2),
+              if (s == null)
+                Text(
+                  'Нет записи',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                )
+              else if (s.type == ShiftType.off)
+                Text(
+                  s.note.isNotEmpty ? 'Выходной · ${s.note}' : 'Выходной день',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                )
+              else
+                Text(
+                  '${s.isConfirmed ? 'Закрыта' : 'Ожидается'} · ${s.startTime}–${s.endTime}'
+                  '${s.totalIncome != 0 ? ' · ${AppFormatters.money(controller.shiftEstimatedPay(s), cur)}' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: s.isConfirmed ? c.primary : c.textSecondary,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+
     return Container(
       margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
       padding: const EdgeInsets.all(14),
@@ -538,118 +655,41 @@ class _SelectedDayPanel extends StatelessWidget {
         color: c.card,
         borderRadius: BorderRadius.circular(20),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: s == null
-                  ? c.cardTint
-                  : (s.isConfirmed
-                        ? c.primaryContainer
-                        : switch (s.type) {
-                            ShiftType.day => c.tealContainer,
-                            ShiftType.night => c.primaryContainer,
-                            ShiftType.fullDay => c.goldContainer,
-                            ShiftType.off => c.cardTint,
-                          }),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(
-              s?.isConfirmed == true
-                  ? Icons.check_circle_rounded
-                  : (s?.type.icon ?? Icons.add_rounded),
-              color: s == null
-                  ? c.textSecondary
-                  : (s.isConfirmed
-                        ? c.primary
-                        : switch (s.type) {
-                            ShiftType.day => c.teal,
-                            ShiftType.night => c.primary,
-                            ShiftType.fullDay => c.gold,
-                            ShiftType.off => c.textSecondary,
-                          }),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+          final stackActions = constraints.maxWidth < 310 || textScale > 1.25;
+          if (stackActions) {
+            return Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  AppFormatters.dayFullMonth(date),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 2),
-                if (s == null)
-                  Text(
-                    'Нет записи',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  )
-                else if (s.type == ShiftType.off)
-                  Text(
-                    s.note.isNotEmpty ? 'Выходной · ${s.note}' : 'Выходной день',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  )
-                else
-                  Text(
-                    '${s.isConfirmed ? 'Закрыта' : 'Ожидается'} · ${s.startTime}–${s.endTime}'
-                    '${s.totalIncome != 0 ? ' · ${AppFormatters.money(controller.shiftEstimatedPay(s), cur)}' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: s.isConfirmed ? c.primary : c.textSecondary,
-                    ),
+                summaryInfo,
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: actionWidgets,
                   ),
+                ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (onClose != null) ...[
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: c.goldBar,
-                foregroundColor: c.onGold,
-                minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: summaryInfo),
+              const SizedBox(width: 8),
+              Wrap(
+                spacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: actionWidgets,
               ),
-              onPressed: onClose,
-              child: const Text('Закрыть'),
-            ),
-            IconButton(
-              tooltip: 'Изменить',
-              visualDensity: VisualDensity.compact,
-              onPressed: onEdit,
-              icon: Icon(Icons.edit_outlined, size: 19, color: c.textSecondary),
-            ),
-          ] else ...[
-            if (onDelete != null)
-              IconButton(
-                tooltip: 'Удалить',
-                visualDensity: VisualDensity.compact,
-                onPressed: onDelete,
-                icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.danger),
-              ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-              onPressed: onEdit,
-              child: Text(s == null ? 'Добавить' : 'Правка'),
-            ),
-          ],
-        ],
+            ],
+          );
+        },
       ),
     );
   }

@@ -50,6 +50,7 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
   late AppCurrency _currency;
   late ExpenseCategory _category;
   late bool _isRecurring;
+  late DateTime _date;
   bool _busy = false;
   String? _error;
 
@@ -64,6 +65,7 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
     _currency = e?.currency ?? widget.controller.settings.primaryCurrency;
     _category = e?.category ?? ExpenseCategory.food;
     _isRecurring = e?.isRecurring ?? widget.defaultRecurring;
+    _date = e?.date ?? DateTime.now();
   }
 
   @override
@@ -71,6 +73,22 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
     _titleCtrl.dispose();
     _amountCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final firstDate = DateTime(_date.year < 2020 ? _date.year : 2020);
+    final lastDate = DateTime(_date.year > 2035 ? _date.year : 2035, 12, 31);
+    final initialDate = _date.isBefore(firstDate)
+        ? firstDate
+        : (_date.isAfter(lastDate) ? lastDate : _date);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _date = picked);
   }
 
   Future<void> _save() async {
@@ -93,13 +111,22 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
       currency: _currency,
       category: _category,
       isRecurring: _isRecurring,
-      date: widget.initial?.date ?? DateTime.now(),
+      date: _date,
       isPaid: widget.initial?.isPaid ?? false,
     );
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.controller.saveExpense(item);
       if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось сохранить расход. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -107,10 +134,43 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
 
   Future<void> _delete() async {
     if (_busy || widget.initial == null) return;
-    setState(() => _busy = true);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: const Text('Удалить расход?'),
+        content: Text(
+          'Расход «${widget.initial!.title}» будет удалён без возможности восстановления.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dlgCtx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: dlgCtx.ritm.danger,
+              foregroundColor: dlgCtx.ritm.onDanger,
+            ),
+            onPressed: () => Navigator.of(dlgCtx).pop(true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.controller.deleteExpense(widget.initial!.id);
       if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось удалить расход. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -170,7 +230,15 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
                     child: _ModeTab(
                       label: 'Разовый',
                       selected: !_isRecurring,
-                      onTap: () => setState(() => _isRecurring = false),
+                      onTap: () => setState(() {
+                        final now = DateTime.now();
+                        if (_isRecurring &&
+                            (_date.year != now.year ||
+                                _date.month != now.month)) {
+                          _date = now;
+                        }
+                        _isRecurring = false;
+                      }),
                     ),
                   ),
                 ],
@@ -238,6 +306,23 @@ class _ExpenseEditorBodyState extends State<_ExpenseEditorBody> {
                 style: TextStyle(fontSize: 12, color: c.gold),
               ),
             ],
+            if (!_isRecurring) ...[
+              const SizedBox(height: 10),
+              Material(
+                color: c.cardTint,
+                borderRadius: BorderRadius.circular(14),
+                child: ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  leading: Icon(Icons.event_rounded, color: c.primary),
+                  title: const Text('Дата расхода'),
+                  subtitle: Text(AppFormatters.date(_date)),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _pickDate,
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             Text('Категория', style: Theme.of(context).textTheme.labelMedium),
             const SizedBox(height: 8),
@@ -287,21 +372,31 @@ class _ModeTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        decoration: BoxDecoration(
-          color: selected ? c.card : Colors.transparent,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Material(
+        color: selected ? c.card : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
           borderRadius: BorderRadius.circular(10),
-        ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? c.textPrimary : c.textSecondary,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? c.textPrimary : c.textSecondary,
+                ),
+              ),
+            ),
           ),
         ),
       ),

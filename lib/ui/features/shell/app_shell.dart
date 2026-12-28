@@ -28,7 +28,23 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     widget.controller.addListener(_handleEvents);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowOnboarding());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeShowOnboarding();
+      _handleEvents();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_handleEvents);
+      widget.controller.addListener(_handleEvents);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeShowOnboarding();
+        _handleEvents();
+      });
+    }
   }
 
   @override
@@ -59,23 +75,22 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _handleEvents() {
-    if (!mounted) return;
-    _maybeShowOnboarding();
-
+  void _maybeShowCelebration() {
+    if (!mounted ||
+        _celebrationShowing ||
+        !widget.controller.hasPendingCelebration) {
+      return;
+    }
     final celebration = widget.controller.consumeCelebration();
-    if (celebration != null && !_celebrationShowing) {
-      _celebrationShowing = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) {
-          _celebrationShowing = false;
-          return;
-        }
-        final c = context.ritm;
+    if (celebration == null) return;
+    _celebrationShowing = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted) return;
         await showDialog<void>(
           context: context,
           builder: (dlgCtx) => AlertDialog(
-            backgroundColor: c.card,
+            backgroundColor: dlgCtx.ritm.card,
             title: const Text('Отлично!'),
             content: Text(celebration),
             actions: [
@@ -86,9 +101,19 @@ class _AppShellState extends State<AppShell> {
             ],
           ),
         );
+      } finally {
         _celebrationShowing = false;
-      });
-    }
+        if (mounted && widget.controller.hasPendingCelebration) {
+          _maybeShowCelebration();
+        }
+      }
+    });
+  }
+
+  void _handleEvents() {
+    if (!mounted) return;
+    _maybeShowOnboarding();
+    _maybeShowCelebration();
 
     final status = widget.controller.consumeStatusMessage();
     if (status.isNotEmpty) {
@@ -255,40 +280,44 @@ class _DockItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Expanded(
-      child: Material(
-        color: selected
-            ? activeColor.withValues(alpha: 0.16)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        child: Material(
+          color: selected
+              ? activeColor.withValues(alpha: 0.16)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(24),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  icon,
-                  size: 20,
-                  color: selected ? activeColor : inactiveColor,
-                ),
-                const SizedBox(height: 1),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: selected ? activeColor : inactiveColor,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(24),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    icon,
+                    size: 20,
+                    color: selected ? activeColor : inactiveColor,
+                  ),
+                  const SizedBox(height: 1),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                        color: selected ? activeColor : inactiveColor,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

@@ -18,6 +18,45 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
   Future<void>? _initFuture;
+  Future<void> _opQueue = Future.value();
+
+  bool get _isLinux =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final prev = _opQueue;
+    final next = prev.then((_) => action());
+    _opQueue = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  Future<void> _refreshLocalTimeZone() async {
+    try {
+      final info = await FlutterTimezone.getLocalTimezone();
+      tz.setLocalLocation(tz.getLocation(info.identifier));
+    } catch (_) {
+      _applyOffsetFallbackTimeZone();
+    }
+  }
+
+  void _applyOffsetFallbackTimeZone() {
+    final offset = DateTime.now().timeZoneOffset;
+    if (offset.inMinutes % 60 != 0) return;
+    final hours = offset.inHours;
+    if (hours == 0) {
+      try {
+        tz.setLocalLocation(tz.getLocation('Etc/GMT'));
+      } catch (_) {}
+      return;
+    }
+    // POSIX Etc/GMT signs are inverted: UTC+5 corresponds to Etc/GMT-5.
+    if (hours >= -12 && hours <= 14) {
+      final sign = hours > 0 ? '-' : '+';
+      try {
+        tz.setLocalLocation(tz.getLocation('Etc/GMT$sign${hours.abs()}'));
+      } catch (_) {}
+    }
+  }
 
   Future<void> initialize() => _initFuture ??= _doInitialize();
 
@@ -25,12 +64,7 @@ class NotificationService {
     if (_initialized || kIsWeb) return;
     try {
       tz_data.initializeTimeZones();
-      try {
-        final info = await FlutterTimezone.getLocalTimezone();
-        tz.setLocalLocation(tz.getLocation(info.identifier));
-      } catch (_) {
-        // Keep default tz.local if platform timezone lookup is unavailable.
-      }
+      await _refreshLocalTimeZone();
       const androidSettings =
           AndroidInitializationSettings('ic_stat_ritm');
       const darwinSettings = DarwinInitializationSettings(
@@ -55,7 +89,7 @@ class NotificationService {
   }
 
   Future<bool> requestPermissions() async {
-    if (kIsWeb) return false;
+    if (kIsWeb || _isLinux) return false;
     try {
       await initialize();
       final android = _plugin.resolvePlatformSpecificImplementation<
@@ -73,6 +107,16 @@ class NotificationService {
             ) ??
             false;
       }
+      final macos = _plugin.resolvePlatformSpecificImplementation<
+          MacOSFlutterLocalNotificationsPlugin>();
+      if (macos != null) {
+        return await macos.requestPermissions(
+              alert: true,
+              badge: true,
+              sound: true,
+            ) ??
+            false;
+      }
       return true;
     } catch (_) {
       return false;
@@ -83,11 +127,12 @@ class NotificationService {
     required int hour,
     required int minute,
     required String body,
-  }) async {
-    if (kIsWeb) return false;
+  }) => _enqueue(() async {
+    if (kIsWeb || _isLinux) return false;
     try {
       await initialize();
       if (!_initialized) return false;
+      await _refreshLocalTimeZone();
       final safeHour = hour.clamp(0, 23);
       final safeMinute = minute.clamp(0, 59);
       final now = tz.TZDateTime.now(tz.local);
@@ -120,6 +165,7 @@ class NotificationService {
           priority: Priority.defaultPriority,
         ),
         iOS: DarwinNotificationDetails(),
+        macOS: DarwinNotificationDetails(),
       );
 
       await _plugin.zonedSchedule(
@@ -135,9 +181,9 @@ class NotificationService {
     } catch (_) {
       return false;
     }
-  }
+  });
 
-  Future<void> cancelDailyReminder() async {
+  Future<void> cancelDailyReminder() => _enqueue(() async {
     if (kIsWeb) return;
     try {
       await initialize();
@@ -146,5 +192,5 @@ class NotificationService {
     } catch (_) {
       // Ignore safely.
     }
-  }
+  });
 }

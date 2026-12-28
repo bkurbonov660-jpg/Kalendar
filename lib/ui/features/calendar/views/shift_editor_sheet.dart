@@ -8,8 +8,9 @@ import '../../../core/formatters.dart';
 import 'close_shift_sheet.dart';
 
 class _CloseShiftRequest {
-  const _CloseShiftRequest(this.shift);
+  const _CloseShiftRequest(this.shift, {this.wasSaved = false});
   final Shift shift;
+  final bool wasSaved;
 }
 
 /// Returns `true` if the shift(s) were modified (saved, deleted, reopened, or closed).
@@ -35,11 +36,12 @@ Future<bool> showShiftEditorSheet(
     ),
   );
   if (result is _CloseShiftRequest && context.mounted) {
-    return showCloseShiftSheet(
+    final closed = await showCloseShiftSheet(
       context,
       controller: controller,
       shift: result.shift,
     );
+    return closed || result.wasSaved;
   }
   return result == true;
 }
@@ -63,6 +65,8 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
   late ShiftType _type;
   late String _startTime;
   late String _endTime;
+  bool _hasCustomTime = false;
+  bool _skipConfirmed = true;
   late TextEditingController _incomeCtrl;
   late TextEditingController _bonusCtrl;
   late TextEditingController _overtimeCtrl;
@@ -82,6 +86,9 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
     _type = s?.type ?? ShiftType.day;
     _startTime = s?.startTime ?? _type.defaultStart;
     _endTime = s?.endTime ?? _type.defaultEnd;
+    _hasCustomTime = s != null &&
+        s.type.isWorking &&
+        (s.startTime != s.type.defaultStart || s.endTime != s.type.defaultEnd);
     _mood = s?.mood;
 
     _incomeCtrl = TextEditingController(
@@ -116,6 +123,9 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
       _type = tpl.type;
       _startTime = tpl.startTime;
       _endTime = tpl.endTime;
+      _hasCustomTime = tpl.type.isWorking &&
+          (tpl.startTime != tpl.type.defaultStart ||
+              tpl.endTime != tpl.type.defaultEnd);
       if (tpl.type.isWorking && tpl.defaultIncome > 0) {
         _incomeCtrl.text = AppFormatters.editableNumber(tpl.defaultIncome);
       }
@@ -141,6 +151,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
     if (!mounted || picked == null) return;
     final formatted = AppFormatters.time(picked.hour, picked.minute);
     setState(() {
+      _hasCustomTime = true;
       if (isStart) {
         _startTime = formatted;
       } else {
@@ -173,11 +184,128 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
     if (penalty == null) return;
 
     final existingMap = widget.controller.shifts;
+    final targetKeys = _isMultiple && _skipConfirmed
+        ? widget.dateKeys
+            .where((k) => existingMap[k]?.isConfirmed != true)
+            .toList()
+        : widget.dateKeys;
+
+    if (targetKeys.isEmpty) {
+      setState(() => _error = 'Все выбранные дни уже закрыты.');
+      return;
+    }
+
+    var reverseSplits = false;
+    var reopenConfirmedOnSave = false;
+
+    if (!_isMultiple) {
+      final existing = existingMap[targetKeys.first] ?? widget.initialShift;
+      if (existing != null && existing.isConfirmed) {
+        if (!_type.isWorking) {
+          final proceed = await showDialog<bool>(
+            context: context,
+            builder: (dlgCtx) => AlertDialog(
+              title: const Text('Сделать закрытую смену выходным?'),
+              content: Text(
+                existing.hasAppliedSplit
+                    ? 'Смена уже закрыта. При замене на выходной начисления в цели и подушку по этой смене будут возвращены.'
+                    : 'Смена уже закрыта. Она будет заменена на выходной.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dlgCtx).pop(false),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dlgCtx).pop(true),
+                  child: const Text('Заменить'),
+                ),
+              ],
+            ),
+          );
+          if (proceed != true || !mounted) return;
+          reverseSplits = existing.hasAppliedSplit;
+        } else {
+          final newTotal = income + bonus + overtime - penalty;
+          if (existing.hasAppliedSplit &&
+              (newTotal - existing.totalIncome).abs() > 0.009) {
+            final proceed = await showDialog<bool>(
+              context: context,
+              builder: (dlgCtx) => AlertDialog(
+                title: const Text('Сумма закрытой смены изменилась'),
+                content: const Text(
+                  'По этой смене уже было начисление в цели и подушку. '
+                  'Чтобы избежать расхождений, смену нужно открыть снова '
+                  '(старое начисление вернётся), после чего вы сможете закрыть её с новой суммой.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(dlgCtx).pop(false),
+                    child: const Text('Отмена'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(dlgCtx).pop(true),
+                    child: const Text('Открыть снова'),
+                  ),
+                ],
+              ),
+            );
+            if (proceed != true || !mounted) return;
+            reverseSplits = true;
+            reopenConfirmedOnSave = true;
+          }
+        }
+      }
+    } else if (!_skipConfirmed) {
+      final confirmedInSelection = targetKeys
+          .where((k) => existingMap[k]?.isConfirmed == true)
+          .length;
+      final confirmedWithSplitInSelection = targetKeys
+          .where(
+            (k) =>
+                existingMap[k]?.isConfirmed == true &&
+                existingMap[k]?.hasAppliedSplit == true,
+          )
+          .length;
+      if (confirmedInSelection > 0) {
+        final content = confirmedWithSplitInSelection > 0
+            ? 'В выбранных днях уже закрыто смен: $confirmedInSelection '
+                '(с начислениями в цели и подушку: $confirmedWithSplitInSelection). '
+                'Они будут перезаписаны как незакрытые, а начисления в цели и подушку по ним будут возвращены.'
+            : 'В выбранных днях уже закрыто смен: $confirmedInSelection. '
+                'Они будут перезаписаны новыми данными.';
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (dlgCtx) => AlertDialog(
+            title: const Text('Перезаписать закрытые смены?'),
+            content: Text(content),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(true),
+                child: const Text('Перезаписать'),
+              ),
+            ],
+          ),
+        );
+        if (proceed != true || !mounted) return;
+        reverseSplits = confirmedWithSplitInSelection > 0;
+        reopenConfirmedOnSave = true;
+      }
+    }
+
     final shifts = [
-      for (final key in widget.dateKeys)
+      for (final key in targetKeys)
         () {
-          final existing = _isMultiple ? existingMap[key] : widget.initialShift;
-          final keepConfirmed = _type.isWorking && (existing?.isConfirmed ?? false);
+          final existing =
+              existingMap[key] ?? (_isMultiple ? null : widget.initialShift);
+          final keepConfirmed =
+              !reopenConfirmedOnSave &&
+              _type.isWorking &&
+              (existing?.isConfirmed ?? false);
           return Shift(
             dateKey: key,
             type: _type,
@@ -202,14 +330,29 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
         }(),
     ];
 
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       if (shifts.length == 1) {
-        await widget.controller.saveShift(shifts.first);
+        await widget.controller.saveShift(
+          shifts.first,
+          reverseReplacedSplit: reverseSplits,
+        );
       } else {
-        await widget.controller.saveShiftsBatch(shifts);
+        await widget.controller.saveShiftsBatch(
+          shifts,
+          reverseOverwrittenSplits: reverseSplits,
+        );
       }
       if (mounted) Navigator.of(context).pop(true);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось сохранить смену. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -255,7 +398,10 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
       reverseSplits = hasSplit;
     }
 
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       if (_isMultiple) {
         await widget.controller.deleteShiftsBatch(
@@ -269,6 +415,12 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
         );
       }
       if (mounted) Navigator.of(context).pop(true);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось удалить смену. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -288,6 +440,20 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
               : 'Редактор смены');
 
     final templates = widget.controller.templates;
+    final existingMap = widget.controller.shifts;
+    final confirmedInSelection = _isMultiple
+        ? widget.dateKeys
+              .where((k) => existingMap[k]?.isConfirmed == true)
+              .length
+        : 0;
+    final toSaveCount = _isMultiple && _skipConfirmed
+        ? widget.dateKeys.length - confirmedInSelection
+        : widget.dateKeys.length;
+    final allAlreadyConfirmed =
+        _isMultiple &&
+        confirmedInSelection > 0 &&
+        _skipConfirmed &&
+        toSaveCount == 0;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -339,7 +505,9 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                               : templates[i].name,
                           style: const TextStyle(fontSize: 12.5),
                         ),
-                        onPressed: () => _applyTemplate(templates[i]),
+                        onPressed: _busy
+                            ? null
+                            : () => _applyTemplate(templates[i]),
                       ),
                     ],
                   ],
@@ -359,47 +527,57 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                 children: [
                   for (final t in ShiftType.values)
                     Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() {
-                          _type = t;
-                          if (t.isWorking) {
-                            _startTime = t.defaultStart;
-                            _endTime = t.defaultEnd;
-                          }
-                        }),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 9,
-                            horizontal: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _type == t ? _typeColor(c, t) : Colors.transparent,
+                      child: Semantics(
+                        button: true,
+                        selected: _type == t,
+                        enabled: !_busy,
+                        label: t.label,
+                        child: Material(
+                          color: _type == t
+                              ? _typeColor(c, t)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
                             borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            children: [
-                              Icon(
-                                t.icon,
-                                size: 18,
-                                color: _type == t
-                                    ? _typeOnColor(c, t)
-                                    : c.textSecondary,
+                            onTap: _busy
+                                ? null
+                                : () => setState(() {
+                                    _type = t;
+                                    if (t.isWorking && !_hasCustomTime) {
+                                      _startTime = t.defaultStart;
+                                      _endTime = t.defaultEnd;
+                                    }
+                                  }),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 9,
+                                horizontal: 2,
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                t == ShiftType.off ? 'Вых.' : t.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: _type == t
-                                      ? _typeOnColor(c, t)
-                                      : c.textSecondary,
-                                ),
+                              child: Column(
+                                children: [
+                                  Icon(
+                                    t.icon,
+                                    size: 18,
+                                    color: _type == t
+                                        ? _typeOnColor(c, t)
+                                        : c.textSecondary,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    t == ShiftType.off ? 'Вых.' : t.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: _type == t
+                                          ? _typeOnColor(c, t)
+                                          : c.textSecondary,
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
@@ -416,7 +594,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                     child: _TimePill(
                       label: 'Начало',
                       value: _startTime,
-                      onTap: () => _pickTime(true),
+                      onTap: _busy ? null : () => _pickTime(true),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -424,7 +602,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                     child: _TimePill(
                       label: 'Конец',
                       value: _endTime,
-                      onTap: () => _pickTime(false),
+                      onTap: _busy ? null : () => _pickTime(false),
                     ),
                   ),
                 ],
@@ -515,48 +693,93 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                 children: [
                   for (final m in ShiftMood.values)
                     Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: () =>
-                            setState(() => _mood = _mood == m ? null : m),
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 3),
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 8,
-                            horizontal: 2,
-                          ),
-                          decoration: BoxDecoration(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
+                        child: Semantics(
+                          button: true,
+                          selected: _mood == m,
+                          enabled: !_busy,
+                          label: m.label,
+                          child: Material(
                             color: _mood == m
                                 ? c.primaryContainer
                                 : c.cardTint,
                             borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Column(
-                            children: [
-                              Icon(
-                                m.icon,
-                                size: 22,
-                                color: _mood == m ? c.primary : c.textSecondary,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                m.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _mood == m
-                                      ? c.primary
-                                      : c.textSecondary,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: _busy
+                                  ? null
+                                  : () => setState(
+                                      () => _mood = _mood == m ? null : m,
+                                    ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                  horizontal: 2,
+                                ),
+                                child: Column(
+                                  children: [
+                                    Icon(
+                                      m.icon,
+                                      size: 22,
+                                      color: _mood == m
+                                          ? c.primary
+                                          : c.textSecondary,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      m.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: _mood == m
+                                            ? c.primary
+                                            : c.textSecondary,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
                     ),
                 ],
+              ),
+            ],
+
+            if (_isMultiple && confirmedInSelection > 0) ...[
+              const SizedBox(height: 10),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Не перезаписывать закрытые смены'),
+                subtitle: Text(
+                  'В выборе уже закрыто смен: $confirmedInSelection',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                value: _skipConfirmed,
+                activeThumbColor: c.primary,
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() {
+                        _skipConfirmed = v;
+                        _error = null;
+                      }),
+              ),
+            ],
+
+            if (allAlreadyConfirmed) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Все выбранные дни уже закрыты.',
+                style: TextStyle(
+                  color: c.gold,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
 
@@ -582,7 +805,7 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                   ),
                   onPressed: _busy
                       ? null
-                      : () {
+                      : () async {
                           final income = _parseOptional(_incomeCtrl, 'Ставка');
                           if (income == null) return;
                           final bonus = _parseOptional(_bonusCtrl, 'Премия');
@@ -604,7 +827,26 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                             mood: _mood,
                             clearMood: _mood == null,
                           );
-                          Navigator.of(context).pop(_CloseShiftRequest(updated));
+                          final nav = Navigator.of(context);
+                          setState(() {
+                            _busy = true;
+                            _error = null;
+                          });
+                          try {
+                            await widget.controller.saveShift(updated);
+                            if (mounted) {
+                              nav.pop(_CloseShiftRequest(updated, wasSaved: true));
+                            }
+                          } catch (_) {
+                            if (mounted) {
+                              setState(
+                                () => _error =
+                                    'Не удалось сохранить изменения смены.',
+                              );
+                            }
+                          } finally {
+                            if (mounted) setState(() => _busy = false);
+                          }
                         },
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
                   label: const Text('Закрыть смену и разделить'),
@@ -614,12 +856,23 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
                   onPressed: _busy
                       ? null
                       : () async {
-                          setState(() => _busy = true);
+                          final nav = Navigator.of(context);
+                          setState(() {
+                            _busy = true;
+                            _error = null;
+                          });
                           try {
                             await widget.controller
                                 .reopenShift(widget.initialShift!);
-                            if (context.mounted) {
-                              Navigator.of(context).pop(true);
+                            if (mounted) {
+                              nav.pop(true);
+                            }
+                          } catch (_) {
+                            if (mounted) {
+                              setState(
+                                () => _error =
+                                    'Не удалось открыть смену снова.',
+                              );
                             }
                           } finally {
                             if (mounted) setState(() => _busy = false);
@@ -631,10 +884,10 @@ class _ShiftEditorSheetBodyState extends State<_ShiftEditorSheetBody> {
               const SizedBox(height: 8),
             ],
             FilledButton(
-              onPressed: _busy ? null : _save,
+              onPressed: _busy || toSaveCount == 0 ? null : _save,
               child: Text(
                 _isMultiple
-                    ? 'Сохранить на ${widget.dateKeys.length} дн.'
+                    ? 'Сохранить на $toSaveCount дн.'
                     : 'Сохранить смену',
               ),
             ),
@@ -668,7 +921,7 @@ class _TimePill extends StatelessWidget {
 
   final String label;
   final String value;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

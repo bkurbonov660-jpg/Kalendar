@@ -12,6 +12,7 @@ import 'package:ritm/domain/models/expense_item.dart';
 import 'package:ritm/domain/models/financial_goal.dart';
 import 'package:ritm/domain/models/shift.dart';
 import 'package:ritm/domain/models/shift_template.dart';
+import 'package:ritm/domain/models/tax_regime.dart';
 import 'package:ritm/main.dart';
 import 'package:ritm/ui/core/app_controller.dart';
 
@@ -40,6 +41,43 @@ class _InMemoryRepository extends RitmRepository {
   final List<ShiftTemplate> _templates = ShiftTemplate.defaults();
   AppSettings _settings;
   ExchangeRateSnapshot _rates = ExchangeRateSnapshot.fallback();
+
+  @override
+  void resetDecryptionErrors() {}
+
+  @override
+  int get decryptionErrorCount => 0;
+
+  @override
+  Future<void> applyAtomicBatch({
+    List<Shift> upsertShifts = const [],
+    List<String> deleteShiftKeys = const [],
+    List<FinancialGoal> upsertGoals = const [],
+    List<String> deleteGoalIds = const [],
+    List<ShiftTemplate> upsertTemplates = const [],
+    AppSettings? settings,
+  }) async {
+    for (final k in deleteShiftKeys) {
+      _shifts.remove(k);
+    }
+    for (final s in upsertShifts) {
+      _shifts[s.dateKey] = s;
+    }
+    for (final id in deleteGoalIds) {
+      _goals.removeWhere((g) => g.id == id);
+    }
+    for (final g in upsertGoals) {
+      _goals.removeWhere((x) => x.id == g.id);
+      _goals.add(g);
+    }
+    for (final t in upsertTemplates) {
+      _templates.removeWhere((x) => x.id == t.id);
+      _templates.add(t);
+    }
+    if (settings != null) {
+      _settings = settings;
+    }
+  }
 
   @override
   Future<Map<String, Shift>> loadShifts() async => Map.of(_shifts);
@@ -107,6 +145,24 @@ class _InMemoryRepository extends RitmRepository {
   @override
   Future<void> saveExchangeRates(ExchangeRateSnapshot snapshot) async =>
       _rates = snapshot;
+
+  @override
+  Future<ExchangeRateSnapshot> clearManualRate(AppCurrency currency) async {
+    _rates = _rates.withoutManualRate(currency);
+    return _rates;
+  }
+
+  @override
+  Future<void> clearAllData() async {
+    _shifts.clear();
+    _goals.clear();
+    _expenses.clear();
+    _templates
+      ..clear()
+      ..addAll(ShiftTemplate.defaults());
+    _settings = const AppSettings();
+    _rates = ExchangeRateSnapshot.fallback();
+  }
 }
 
 void main() {
@@ -171,12 +227,16 @@ void main() {
     expect(ex, isNull, reason: ex?.toString());
   });
 
-  testWidgets('Onboarding and all 4 tabs fit cleanly at 320dp in light theme', (
+  testWidgets('Onboarding and all 4 tabs fit cleanly at 320dp in light theme with 1.5x text scale', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(640, 1280);
     tester.view.devicePixelRatio = 2.0; // 320 x 640 logical dp
-    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(() {
+      tester.view.reset();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
 
     final repo = _InMemoryRepository(
       onboardingDone: false,
@@ -189,12 +249,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Шаг 1 из 3'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.tap(find.text('Дальше'));
     await tester.pumpAndSettle();
     expect(find.text('Шаг 2 из 3'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.tap(find.text('Дальше'));
     await tester.pumpAndSettle();
     expect(find.text('Шаг 3 из 3'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.tap(find.text('Начать работу'));
     await tester.pumpAndSettle();
 
@@ -208,7 +271,7 @@ void main() {
     }
   });
 
-  test('confirmAndCloseShift splits income and reopenShift reverses it cleanly', () async {
+  test('confirmAndCloseShift, reopen, and turning confirmed shift to off reverse splits cleanly', () async {
     final repo = _InMemoryRepository();
     final controller = AppController(repository: repo);
     await controller.initialize(autoRefreshRates: false);
@@ -242,11 +305,76 @@ void main() {
     await controller.confirmAndCloseShift(controller.shifts['2026-12-10']!);
     expect(controller.primaryGoal?.savedAmount, closeTo(12500, 0.01));
 
-    // Reopening must reverse applied split cleanly.
-    await controller.reopenShift(controller.shifts['2026-12-10']!);
+    // Replacing a confirmed shift with ShiftType.off MUST reverse applied split!
+    await controller.saveShift(
+      const Shift(dateKey: '2026-12-10', type: ShiftType.off),
+      reverseReplacedSplit: true,
+    );
     expect(controller.primaryGoal?.savedAmount, closeTo(10000, 0.01));
     expect(controller.emergencyGoal?.savedAmount, closeTo(0, 0.01));
     expect(controller.shifts['2026-12-10']?.isConfirmed, isFalse);
+
+    // Close again, then reopen -> reverses cleanly.
+    await controller.confirmAndCloseShift(shift);
+    expect(controller.primaryGoal?.savedAmount, closeTo(12500, 0.01));
+    await controller.reopenShift(controller.shifts['2026-12-10']!);
+    expect(controller.primaryGoal?.savedAmount, closeTo(10000, 0.01));
+    expect(controller.emergencyGoal?.savedAmount, closeTo(0, 0.01));
     expect(controller.shifts['2026-12-10']?.hasAppliedSplit, isFalse);
+  });
+
+  test('saveShiftsBatch reverses overwritten confirmed splits atomically', () async {
+    final repo = _InMemoryRepository();
+    final controller = AppController(repository: repo);
+    await controller.initialize(autoRefreshRates: false);
+    await controller.saveGoal(
+      FinancialGoal(
+        id: 'goal_trip',
+        title: 'Поездка',
+        targetAmount: 100000,
+        savedAmount: 0,
+        currency: AppCurrency.rub,
+        deadline: DateTime(2027, 8, 1),
+        isPrimary: true,
+        createdAt: DateTime(2026, 12, 1),
+      ),
+    );
+    const s = Shift(dateKey: '2026-12-05', type: ShiftType.day, income: 6000);
+    await controller.confirmAndCloseShift(s);
+    expect(controller.primaryGoal?.savedAmount, closeTo(3000, 0.01));
+
+    await controller.saveShiftsBatch(
+      [const Shift(dateKey: '2026-12-05', type: ShiftType.day, income: 4000)],
+      reverseOverwrittenSplits: true,
+    );
+    expect(controller.primaryGoal?.savedAmount, closeTo(0, 0.01));
+    expect(controller.emergencyGoal?.savedAmount, closeTo(0, 0.01));
+    expect(controller.shifts['2026-12-05']?.isConfirmed, isFalse);
+  });
+
+  test('closeMonthlySalary & tax period use closedSalaryMonths actual amounts', () async {
+    final repo = _InMemoryRepository();
+    final controller = AppController(repository: repo);
+    await controller.initialize(autoRefreshRates: false);
+    await controller.setPayMode(PayMode.monthly, monthlySalary: 80000);
+    await controller.closeMonthlySalary(
+      DateTime(2026, 12, 1),
+      amountInPrimary: 120000,
+    );
+
+    final monthTax = controller.incomeForTaxPeriodDetailed(
+      TaxPeriod.month,
+      now: DateTime(2026, 12, 15),
+    );
+    expect(monthTax.amount, closeTo(120000, 0.01));
+    expect(monthTax.isConfirmedBasis, isTrue);
+
+    final yearTax = controller.incomeForTaxPeriodDetailed(
+      TaxPeriod.year,
+      now: DateTime(2026, 12, 15),
+    );
+    // 11 unclosed months * 80,000 + 1 closed month * 120,000 = 1,000,000
+    expect(yearTax.amount, closeTo(1000000, 0.01));
+    expect(yearTax.isConfirmedBasis, isFalse);
   });
 }

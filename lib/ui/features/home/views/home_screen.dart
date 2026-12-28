@@ -65,7 +65,9 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            const Text('Ritm'),
+            const Flexible(
+              child: Text('Ritm', overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
         actions: [
@@ -96,10 +98,13 @@ class HomeScreen extends StatelessWidget {
       ),
       body: RefreshIndicator(
         color: c.primary,
-        onRefresh: () => controller.refreshRates(userInitiated: true),
+        onRefresh: () async {
+          await controller.refreshRates(userInitiated: true);
+        },
         child: controller.hasAnyData ||
                 controller.settings.monthlySalary > 0 ||
-                controller.settings.closedSalaryMonths.isNotEmpty
+                controller.settings.closedSalaryMonths.isNotEmpty ||
+                controller.settings.lastClosedSalaryMonth.isNotEmpty
             ? _ActiveDashboard(
                 controller: controller,
                 onNavigateTab: onNavigateTab,
@@ -140,10 +145,19 @@ class _SplitIncomeSheetState extends State<_SplitIncomeSheet> {
       setState(() => _error = 'Введите сумму больше 0.');
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.controller.applyIncomeSplit(val);
       if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось распределить доход. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -474,11 +488,16 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              isMonthly
-                  ? (salaryClosed ? 'Оклад получен' : 'Оклад не отмечен')
-                  : '${stats.confirmedShifts}/${stats.workShifts} смен',
-              style: Theme.of(context).textTheme.bodySmall,
+            Flexible(
+              child: Text(
+                isMonthly
+                    ? (salaryClosed ? 'Оклад получен' : 'Оклад не отмечен')
+                    : '${stats.confirmedShifts}/${stats.workShifts} смен',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           ],
         ),
@@ -516,13 +535,20 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  AppFormatters.money(expectedDisplay, cur),
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
-                    color: c.teal,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      AppFormatters.money(expectedDisplay, cur),
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: c.teal,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -631,29 +657,35 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
               color: c.primaryContainer,
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Row(
-              children: [
-                Icon(Icons.account_balance_wallet_outlined, color: c.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Зарплата за месяц',
-                        style: Theme.of(context).textTheme.titleMedium,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final stackVertically =
+                    constraints.maxWidth < 300 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 18;
+                final header = Row(
+                  children: [
+                    Icon(Icons.account_balance_wallet_outlined, color: c.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Зарплата за месяц',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            s.monthlySalary > 0
+                                ? 'Подтвердите получение ${AppFormatters.money(monthlySalary, cur)}'
+                                : 'Укажите сумму оклада',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                      Text(
-                        s.monthlySalary > 0
-                            ? 'Подтвердите получение ${AppFormatters.money(monthlySalary, cur)}'
-                            : 'Укажите сумму оклада',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
+                    ),
+                  ],
+                );
+                final action = FilledButton(
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(0, 38),
                     padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -664,8 +696,25 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                     month: now,
                   ),
                   child: const Text('Получил'),
-                ),
-              ],
+                );
+                if (stackVertically) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      header,
+                      const SizedBox(height: 10),
+                      action,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: header),
+                    const SizedBox(width: 8),
+                    action,
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 12),
@@ -676,29 +725,40 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
               color: c.goldContainer,
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Row(
-              children: [
-                Icon(Icons.check_circle_outline_rounded, color: c.gold),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Закрыть смену · ${pendingShift.date != null ? AppFormatters.dayMonth(pendingShift.date!) : ''}',
-                        style: Theme.of(context).textTheme.titleMedium,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final stackVertically =
+                    constraints.maxWidth < 300 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 18;
+                final header = Row(
+                  children: [
+                    Icon(Icons.check_circle_outline_rounded, color: c.gold),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Закрыть смену · ${pendingShift.date != null ? AppFormatters.dayMonth(pendingShift.date!) : ''}',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            pendingShift.totalIncome > 0 && s.autoSplitOnClose
+                                ? '${AppFormatters.money(ctrl.shiftEstimatedPay(pendingShift), cur)} → разделим по целям'
+                                : (pendingShift.totalIncome != 0
+                                      ? AppFormatters.money(
+                                          ctrl.shiftEstimatedPay(pendingShift),
+                                          cur,
+                                        )
+                                      : 'Укажите, сколько заработали за день'),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                      Text(
-                        pendingShift.totalIncome != 0
-                            ? '${AppFormatters.money(ctrl.shiftEstimatedPay(pendingShift), cur)} → разделим по целям'
-                            : 'Укажите, сколько заработали за день',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
+                    ),
+                  ],
+                );
+                final action = FilledButton(
                   style: FilledButton.styleFrom(
                     backgroundColor: c.goldBar,
                     foregroundColor: c.onGold,
@@ -711,8 +771,25 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                     shift: pendingShift,
                   ),
                   child: const Text('Закрыть'),
-                ),
-              ],
+                );
+                if (stackVertically) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      header,
+                      const SizedBox(height: 10),
+                      action,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: header),
+                    const SizedBox(width: 8),
+                    action,
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 12),
@@ -777,7 +854,9 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                                 ? 'Закрыта · ${AppFormatters.money(ctrl.shiftEstimatedPay(todayShift), cur)}'
                                 : (todayShift.totalIncome != 0
                                       ? 'Ожидается · ${AppFormatters.money(ctrl.shiftEstimatedPay(todayShift), cur)}'
-                                      : 'Нажмите после смены, чтобы внести сумму'),
+                                      : (isMonthly
+                                            ? 'Рабочий день (оклад учитывается за месяц)'
+                                            : 'Нажмите после смены, чтобы внести сумму')),
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
@@ -844,34 +923,44 @@ class _ActiveDashboardState extends State<_ActiveDashboard> {
                     Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            '${AppFormatters.moneyCompact(ctrl.convertToActive(primaryGoal.savedAmount, primaryGoal.currency), cur)} из ${AppFormatters.moneyCompact(ctrl.convertToActive(primaryGoal.targetAmount, primaryGoal.currency), cur)}',
-                            style: Theme.of(context).textTheme.bodySmall,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '${AppFormatters.moneyCompact(ctrl.convertToActive(primaryGoal.savedAmount, primaryGoal.currency), cur)} из ${AppFormatters.moneyCompact(ctrl.convertToActive(primaryGoal.targetAmount, primaryGoal.currency), cur)}',
+                              maxLines: 1,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            backgroundColor: c.primaryContainer,
-                            foregroundColor: c.primary,
-                            minimumSize: const Size(0, 32),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            shape: const StadiumBorder(),
+                        Flexible(
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              backgroundColor: c.primaryContainer,
+                              foregroundColor: c.primary,
+                              minimumSize: const Size(0, 32),
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              shape: const StadiumBorder(),
+                            ),
+                            onPressed: () {
+                              final prefillInGoalCur = ctrl.rates.convert(
+                                plan.primaryGoalDaily,
+                                from: cur,
+                                to: primaryGoal.currency,
+                              );
+                              showDepositSheet(
+                                context,
+                                controller: ctrl,
+                                goal: primaryGoal,
+                                prefillAmount: prefillInGoalCur,
+                              );
+                            },
+                            child: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('+ Пополнить', maxLines: 1),
+                            ),
                           ),
-                          onPressed: () {
-                            final prefillInGoalCur = ctrl.rates.convert(
-                              plan.primaryGoalDaily,
-                              from: cur,
-                              to: primaryGoal.currency,
-                            );
-                            showDepositSheet(
-                              context,
-                              controller: ctrl,
-                              goal: primaryGoal,
-                              prefillAmount: prefillInGoalCur,
-                            );
-                          },
-                          child: const Text('+ Пополнить'),
                         ),
                       ],
                     ),

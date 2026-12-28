@@ -6,6 +6,27 @@ import '../../../core/app_controller.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
 
+String? _templateDurationHint(ShiftType type, String start, String end) {
+  if (!type.isWorking) return null;
+  if (type == ShiftType.fullDay) return '+1 дн · 24 ч';
+  final sParts = start.split(':');
+  final eParts = end.split(':');
+  if (sParts.length != 2 || eParts.length != 2) return null;
+  final sh = int.tryParse(sParts[0]);
+  final sm = int.tryParse(sParts[1]);
+  final eh = int.tryParse(eParts[0]);
+  final em = int.tryParse(eParts[1]);
+  if (sh == null || sm == null || eh == null || em == null) return null;
+  final startMins = sh * 60 + sm;
+  final endMins = eh * 60 + em;
+  if (startMins == 0 && endMins == 0) return null;
+  if (endMins <= startMins) {
+    final durHours = (endMins + 24 * 60 - startMins) / 60.0;
+    return '+1 дн · ${AppFormatters.hours(durHours)}';
+  }
+  return null;
+}
+
 class TemplatesScreen extends StatelessWidget {
   const TemplatesScreen({super.key, required this.controller});
   final AppController controller;
@@ -29,6 +50,7 @@ class TemplatesScreen extends StatelessWidget {
 
   Future<void> _confirmDelete(BuildContext context, ShiftTemplate tpl) async {
     final c = context.ritm;
+    final messenger = ScaffoldMessenger.maybeOf(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dlgCtx) => AlertDialog(
@@ -51,7 +73,13 @@ class TemplatesScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      await controller.deleteTemplate(tpl.id);
+      try {
+        await controller.deleteTemplate(tpl.id);
+      } catch (_) {
+        messenger?.showSnackBar(
+          const SnackBar(content: Text('Не удалось удалить шаблон.')),
+        );
+      }
     }
   }
 
@@ -98,6 +126,11 @@ class TemplatesScreen extends StatelessWidget {
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     final tpl = templates[index];
+                    final durationHint = _templateDurationHint(
+                      tpl.type,
+                      tpl.startTime,
+                      tpl.endTime,
+                    );
                     return Material(
                       color: c.card,
                       borderRadius: BorderRadius.circular(18),
@@ -111,6 +144,7 @@ class TemplatesScreen extends StatelessWidget {
                         subtitle: Text(
                           tpl.type.isWorking
                               ? '${tpl.type.label} · ${tpl.startTime}–${tpl.endTime}'
+                                    '${durationHint != null ? ' ($durationHint)' : ''}'
                                     '${tpl.defaultIncome > 0 ? ' · ${AppFormatters.money(tpl.defaultIncome, cur)}' : ''}'
                               : 'Выходной день',
                         ),
@@ -152,6 +186,7 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
   late bool _hasCustomTime;
   String? _nameError;
   String? _payError;
+  String? _submitError;
   bool _busy = false;
 
   @override
@@ -203,6 +238,7 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
         _end = formatted;
       }
       _hasCustomTime = true;
+      _submitError = null;
     });
   }
 
@@ -210,7 +246,10 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
     if (_busy) return;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
-      setState(() => _nameError = 'Введите название шаблона.');
+      setState(() {
+        _nameError = 'Введите название шаблона.';
+        _submitError = null;
+      });
       return;
     }
 
@@ -218,7 +257,10 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
     if (_type.isWorking && _payCtrl.text.trim().isNotEmpty) {
       final parsed = AppFormatters.parseAmount(_payCtrl.text);
       if (parsed == null || !parsed.isFinite) {
-        setState(() => _payError = 'Введите корректную сумму.');
+        setState(() {
+          _payError = 'Введите корректную сумму.';
+          _submitError = null;
+        });
         return;
       }
       income = parsed;
@@ -228,6 +270,7 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
       _busy = true;
       _nameError = null;
       _payError = null;
+      _submitError = null;
     });
 
     try {
@@ -247,7 +290,7 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _nameError = 'Не удалось сохранить шаблон.';
+          _submitError = 'Не удалось сохранить шаблон.';
         });
       }
     }
@@ -256,6 +299,7 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final durationHint = _templateDurationHint(_type, _start, _end);
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -275,13 +319,19 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
             const SizedBox(height: 12),
             TextField(
               controller: _nameCtrl,
+              enabled: !_busy,
               decoration: InputDecoration(
                 labelText: 'Название',
                 hintText: 'Например, Склад день',
                 errorText: _nameError,
               ),
               onChanged: (_) {
-                if (_nameError != null) setState(() => _nameError = null);
+                if (_nameError != null || _submitError != null) {
+                  setState(() {
+                    _nameError = null;
+                    _submitError = null;
+                  });
+                }
               },
             ),
             const SizedBox(height: 10),
@@ -293,18 +343,21 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
                 for (final t in ShiftType.values)
                   DropdownMenuItem(value: t, child: Text(t.label)),
               ],
-              onChanged: (v) {
-                if (v == null || v == _type) return;
-                setState(() {
-                  final prevWorking = _type.isWorking;
-                  _type = v;
-                  if (!v.isWorking || !prevWorking || !_hasCustomTime) {
-                    _start = v.defaultStart;
-                    _end = v.defaultEnd;
-                    _hasCustomTime = false;
-                  }
-                });
-              },
+              onChanged: _busy
+                  ? null
+                  : (v) {
+                      if (v == null || v == _type) return;
+                      setState(() {
+                        final prevWorking = _type.isWorking;
+                        _type = v;
+                        if (!v.isWorking || !prevWorking || !_hasCustomTime) {
+                          _start = v.defaultStart;
+                          _end = v.defaultEnd;
+                          _hasCustomTime = false;
+                        }
+                        _submitError = null;
+                      });
+                    },
             ),
             if (_type.isWorking) ...[
               const SizedBox(height: 10),
@@ -312,7 +365,7 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => _pickTime(isStart: true),
+                      onPressed: _busy ? null : () => _pickTime(isStart: true),
                       icon: const Icon(Icons.schedule_rounded, size: 18),
                       label: Text('Начало: $_start'),
                     ),
@@ -320,16 +373,26 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => _pickTime(isStart: false),
+                      onPressed: _busy ? null : () => _pickTime(isStart: false),
                       icon: const Icon(Icons.timelapse_rounded, size: 18),
                       label: Text('Конец: $_end'),
                     ),
                   ),
                 ],
               ),
+              if (durationHint != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Переход на следующий день: $durationHint',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: c.textSecondary,
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               TextField(
                 controller: _payCtrl,
+                enabled: !_busy,
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
@@ -339,14 +402,19 @@ class _TemplateEditorSheetState extends State<_TemplateEditorSheet> {
                   errorText: _payError,
                 ),
                 onChanged: (_) {
-                  if (_payError != null) setState(() => _payError = null);
+                  if (_payError != null || _submitError != null) {
+                    setState(() {
+                      _payError = null;
+                      _submitError = null;
+                    });
+                  }
                 },
               ),
             ],
-            if (_nameError != null && _busy == false && _nameCtrl.text.trim().isNotEmpty) ...[
-              const SizedBox(height: 6),
+            if (_submitError != null) ...[
+              const SizedBox(height: 8),
               Text(
-                _nameError!,
+                _submitError!,
                 style: TextStyle(color: c.danger, fontSize: 12.5),
               ),
             ],

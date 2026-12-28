@@ -27,6 +27,14 @@ class _MoneyScreenState extends State<MoneyScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant MoneyScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != oldWidget.initialTab) {
+      _tabIndex = widget.initialTab.clamp(0, 2);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final c = context.ritm;
     const labels = ['Обзор', 'Цели', 'Траты и налог'];
@@ -53,28 +61,43 @@ class _MoneyScreenState extends State<MoneyScreen> {
                 children: [
                   for (int i = 0; i < labels.length; i++)
                     Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => _tabIndex = i),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          decoration: BoxDecoration(
-                            color: _tabIndex == i ? c.card : Colors.transparent,
+                      child: Semantics(
+                        button: true,
+                        selected: _tabIndex == i,
+                        label: labels[i],
+                        child: Material(
+                          color: _tabIndex == i ? c.card : Colors.transparent,
+                          borderRadius: BorderRadius.circular(14),
+                          child: InkWell(
                             borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(
-                            labels[i],
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: _tabIndex == i
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: _tabIndex == i
-                                  ? c.textPrimary
-                                  : c.textSecondary,
+                            onTap: () {
+                              FocusScope.of(context).unfocus();
+                              if (_tabIndex != i) {
+                                setState(() => _tabIndex = i);
+                              }
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 9,
+                                horizontal: 4,
+                              ),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  labels[i],
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: _tabIndex == i
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: _tabIndex == i
+                                        ? c.textPrimary
+                                        : c.textSecondary,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),

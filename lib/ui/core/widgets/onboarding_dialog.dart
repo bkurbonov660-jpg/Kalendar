@@ -63,12 +63,26 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
   Future<void> _finish({bool openPrimaryAction = false, bool skipped = false}) async {
     if (_busy) return;
     setState(() => _busy = true);
-    if (!skipped || _selectedMode != widget.controller.settings.payMode) {
+    var saved = true;
+    try {
       if (_selectedMode != widget.controller.settings.payMode) {
         await widget.controller.setPayMode(_selectedMode);
       }
+    } catch (_) {
+      saved = false;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Не удалось сохранить режим оплаты. Попробуйте ещё раз.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    if (!mounted) return;
+    if (!saved || !mounted) return;
     Navigator.of(context).pop();
     widget.onComplete();
     if (openPrimaryAction) {
@@ -104,7 +118,14 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text('Ritm', style: Theme.of(context).textTheme.titleLarge),
+                  Flexible(
+                    child: Text(
+                      'Ritm',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
                   const Spacer(),
                   TextButton(
                     onPressed: _busy ? null : () => _finish(skipped: true),
@@ -127,7 +148,7 @@ class _OnboardingScreenState extends State<_OnboardingScreen> {
                     selectedMode: _selectedMode,
                     onSelect: (m) => setState(() => _selectedMode = m),
                   ),
-                  const _SlideCloseShift(),
+                  _SlideCloseShift(payMode: _selectedMode),
                   _SlideReady(payMode: _selectedMode),
                 ],
               ),
@@ -306,11 +327,13 @@ class _SlidePayMode extends StatelessWidget {
 }
 
 class _SlideCloseShift extends StatelessWidget {
-  const _SlideCloseShift();
+  const _SlideCloseShift({required this.payMode});
+  final PayMode payMode;
 
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final isMonthly = payMode == PayMode.monthly;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
       child: Column(
@@ -333,12 +356,16 @@ class _SlideCloseShift extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Text(
-            'Деньги засчитываются\nпосле смены',
+            isMonthly
+                ? 'Зарплата засчитывается\nпосле получения'
+                : 'Деньги засчитываются\nпосле смены',
             style: Theme.of(context).textTheme.displaySmall,
           ),
           const SizedBox(height: 8),
           Text(
-            'Пока смена не закрыта — сумма видна как «Ожидается». Отработали и уверены? Нажмите «Закрыть смену».',
+            isMonthly
+                ? 'Пока зарплата не подтверждена — оклад виден как «Ожидается». Получили деньги? Нажмите «Получил».'
+                : 'Пока смена не закрыта — сумма видна как «Ожидается». Отработали и уверены? Нажмите «Закрыть смену».',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 20),
@@ -347,15 +374,19 @@ class _SlideCloseShift extends StatelessWidget {
             iconColor: c.teal,
             bg: c.tealContainer,
             title: '1. План (Ожидается)',
-            subtitle: 'Заранее видно, сколько вы заработаете по графику.',
+            subtitle: isMonthly
+                ? 'Заранее видно ожидаемый оклад за месяц.'
+                : 'Заранее видно, сколько вы заработаете по графику.',
           ),
           const SizedBox(height: 10),
           _InfoCard(
             icon: Icons.check_circle_outline_rounded,
             iconColor: c.gold,
             bg: c.goldContainer,
-            title: '2. Закрыть смену',
-            subtitle: 'Подтвердите сумму — её можно поправить перед закрытием.',
+            title: isMonthly ? '2. Подтвердить зарплату' : '2. Закрыть смену',
+            subtitle: isMonthly
+                ? 'Нажмите «Получил» — сумму можно поправить перед сохранением.'
+                : 'Подтвердите сумму — её можно поправить перед закрытием.',
           ),
           const SizedBox(height: 10),
           _InfoCard(
@@ -378,6 +409,7 @@ class _SlideReady extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.ritm;
+    final isMonthly = payMode == PayMode.monthly;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
       child: Column(
@@ -414,7 +446,9 @@ class _SlideReady extends StatelessWidget {
             iconColor: c.primary,
             bg: c.primaryContainer,
             title: 'Сегодня',
-            subtitle: 'Заработано, ожидается, ближайшая смена и кнопка «Закрыть».',
+            subtitle: isMonthly
+                ? 'Заработано, ожидаемый оклад и кнопка «Получил».'
+                : 'Заработано, ожидается, ближайшая смена и кнопка «Закрыть».',
           ),
           const SizedBox(height: 10),
           _InfoCard(
@@ -422,7 +456,9 @@ class _SlideReady extends StatelessWidget {
             iconColor: c.teal,
             bg: c.tealContainer,
             title: 'Календарь',
-            subtitle: 'Автозаполнение циклов (2/2, 5/2, свой) и выбор дат.',
+            subtitle: isMonthly
+                ? 'Учёт рабочих дней, часов и выходных по месяцам.'
+                : 'Автозаполнение циклов (2/2, 5/2, свой) и выбор дат.',
           ),
           const SizedBox(height: 10),
           _InfoCard(

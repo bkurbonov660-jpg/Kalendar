@@ -88,7 +88,7 @@ class RitmColors extends ThemeExtension<RitmColors> {
     tealContainer: Color(0xFFE3ECFD),
     gold: Color(0xFF7D5600),
     goldBar: Color(0xFFC28200), // >= 3.2:1 UI contrast on white/cream
-    onGold: Color(0xFFFFFFFF),
+    onGold: Color(0xFF1F1600), // > 5:1 contrast on #C28200
     goldContainer: Color(0xFFFBF0CC),
     success: Color(0xFF0A6B4A),
     successContainer: Color(0xFFDDF0E8),

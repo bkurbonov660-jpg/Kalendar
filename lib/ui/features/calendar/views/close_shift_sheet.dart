@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/calculators/finance_calculator.dart';
+import '../../../../domain/models/app_currency.dart';
 import '../../../../domain/models/app_settings.dart';
 import '../../../../domain/models/shift.dart';
 import '../../../core/app_controller.dart';
@@ -81,26 +84,58 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
     final ot = widget.shift.overtime;
     final pen = widget.shift.penalty;
     final adjustedBase = entered - bonus - ot + pen;
+    final hasComponents = bonus != 0 || ot != 0 || pen != 0;
+    final cur = widget.controller.settings.primaryCurrency;
 
-    // If user lowered the confirmed total below (bonus + overtime - penalty),
-    // store the exact entered total cleanly instead of silently inflating it!
     final double actualIncome;
     final double actualBonus;
     final double actualOvertime;
     final double actualPenalty;
-    if (adjustedBase >= 0) {
-      actualIncome = adjustedBase;
-      actualBonus = bonus;
-      actualOvertime = ot;
-      actualPenalty = pen;
-    } else {
+    if (entered == 0 || adjustedBase < 0) {
+      if (hasComponents) {
+        final message = entered == 0
+            ? 'Смена закроется с итогом ${AppFormatters.money(0, cur)}, '
+                  'а уже записанные премия, переработка и штраф будут обнулены. '
+                  'Продолжить?'
+            : 'Введённая сумма (${AppFormatters.money(entered, cur)}) меньше '
+                  'уже записанных премии, переработки и штрафа. Записать итог '
+                  '${AppFormatters.money(entered, cur)} в ставку и обнулить премию, '
+                  'переработку и штраф?';
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (dlgCtx) => AlertDialog(
+            title: const Text('Сбросить составляющие смены?'),
+            content: Text(message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(true),
+                child: const Text('Записать'),
+              ),
+            ],
+          ),
+        );
+        if (ok != true || !mounted) return;
+      }
+      // Never inflate income by +penalty when the user explicitly enters/clears to 0.
       actualIncome = entered;
       actualBonus = 0;
       actualOvertime = 0;
       actualPenalty = 0;
+    } else {
+      actualIncome = adjustedBase;
+      actualBonus = bonus;
+      actualOvertime = ot;
+      actualPenalty = pen;
     }
 
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.controller.confirmAndCloseShift(
         widget.shift,
@@ -111,6 +146,12 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
         splitIncome: _splitEnabled && entered > 0,
       );
       if (mounted) Navigator.of(context).pop(true);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось закрыть смену. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -124,6 +165,14 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
     final date = widget.shift.date;
     final dateLabel = date != null ? AppFormatters.dayFullMonth(date) : '';
     final entered = AppFormatters.parseAmount(_amountCtrl.text) ?? 0.0;
+    final hadNegativeTotal = widget.shift.totalIncome < 0;
+    final adjustedBase =
+        entered - widget.shift.bonus - widget.shift.overtime + widget.shift.penalty;
+    final willResetComponents =
+        (entered == 0 || adjustedBase < 0) &&
+        (widget.shift.bonus != 0 ||
+            widget.shift.overtime != 0 ||
+            widget.shift.penalty != 0);
     final split = FinanceCalculator.splitIncome(
       amount: entered,
       mainGoalPct: s.splitMainGoalPct,
@@ -154,6 +203,27 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
                   : 'Проверьте итоговую сумму — её можно изменить перед закрытием.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (hadNegativeTotal) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.goldContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'У этой смены отрицательный итог '
+                  '(${AppFormatters.money(widget.shift.totalIncome, cur)}). '
+                  'Если оставить поле пустым, смена закроется с итогом 0 '
+                  '(премия, переработка и штраф будут обнулены).',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: c.gold,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             TextField(
               controller: _amountCtrl,
@@ -169,12 +239,21 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
               ),
               onChanged: (_) => setState(() => _error = null),
             ),
+            if (willResetComponents) ...[
+              const SizedBox(height: 6),
+              Text(
+                entered == 0
+                    ? 'При закрытии с итогом 0 премия, переработка и штраф будут обнулены.'
+                    : 'Сумма меньше разницы премии, переработки и штрафа — при сохранении эти поля будут обнулены.',
+                style: TextStyle(fontSize: 12, color: c.gold),
+              ),
+            ],
             const SizedBox(height: 12),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Разделить автоматически'),
               subtitle: Text(
-                '${s.splitMainGoalPct}% цель · ${s.splitEmergencyPct}% подушка · ${s.splitExpensesPct}% расходы',
+                '${split.mainGoalPct}% цель · ${split.emergencyPct}% подушка · ${split.expensesPct}% расходы',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               value: _splitEnabled,
@@ -183,33 +262,10 @@ class _CloseShiftBodyState extends State<_CloseShiftBody> {
             ),
             if (_splitEnabled && entered > 0) ...[
               const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: c.cardTint,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    _SplitRow(
-                      dot: c.primary,
-                      label: 'В главную цель (${split.mainGoalPct}%)',
-                      value: AppFormatters.money(split.mainGoalAmount, cur),
-                    ),
-                    const SizedBox(height: 6),
-                    _SplitRow(
-                      dot: c.goldBar,
-                      label: 'В подушку (${split.emergencyPct}%)',
-                      value: AppFormatters.money(split.emergencyAmount, cur),
-                    ),
-                    const SizedBox(height: 6),
-                    _SplitRow(
-                      dot: c.teal,
-                      label: 'На расходы (${split.expensesPct}%)',
-                      value: AppFormatters.money(split.expensesAmount, cur),
-                    ),
-                  ],
-                ),
+              _SplitPreviewCard(
+                controller: widget.controller,
+                split: split,
+                primaryCurrency: cur,
               ),
             ],
             const SizedBox(height: 18),
@@ -294,7 +350,10 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
       setState(() => _error = 'Введите сумму зарплаты больше 0.');
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.controller.closeMonthlySalary(
         widget.month,
@@ -302,6 +361,12 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
         splitIncome: _splitEnabled,
       );
       if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось отметить зарплату. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -360,7 +425,7 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
               contentPadding: EdgeInsets.zero,
               title: const Text('Разделить автоматически'),
               subtitle: Text(
-                '${s.splitMainGoalPct}% цель · ${s.splitEmergencyPct}% подушка · ${s.splitExpensesPct}% расходы',
+                '${split.mainGoalPct}% цель · ${split.emergencyPct}% подушка · ${split.expensesPct}% расходы',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               value: _splitEnabled,
@@ -368,43 +433,115 @@ class _CloseMonthlySalaryBodyState extends State<_CloseMonthlySalaryBody> {
               onChanged: (v) => setState(() => _splitEnabled = v),
             ),
             if (_splitEnabled && entered > 0) ...[
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: c.cardTint,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    _SplitRow(
-                      dot: c.primary,
-                      label: 'В главную цель (${split.mainGoalPct}%)',
-                      value: AppFormatters.money(split.mainGoalAmount, cur),
-                    ),
-                    const SizedBox(height: 6),
-                    _SplitRow(
-                      dot: c.goldBar,
-                      label: 'В подушку (${split.emergencyPct}%)',
-                      value: AppFormatters.money(split.emergencyAmount, cur),
-                    ),
-                    const SizedBox(height: 6),
-                    _SplitRow(
-                      dot: c.teal,
-                      label: 'На расходы (${split.expensesPct}%)',
-                      value: AppFormatters.money(split.expensesAmount, cur),
-                    ),
-                  ],
-                ),
+              _SplitPreviewCard(
+                controller: widget.controller,
+                split: split,
+                primaryCurrency: cur,
               ),
             ],
             const SizedBox(height: 18),
             FilledButton.icon(
-              onPressed: _busy || entered <= 0 ? null : _submit,
+              onPressed: _busy ? null : _submit,
               icon: const Icon(Icons.check_circle_rounded, size: 19),
               label: const Text('Подтвердить получение'),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SplitPreviewCard extends StatelessWidget {
+  const _SplitPreviewCard({
+    required this.controller,
+    required this.split,
+    required this.primaryCurrency,
+  });
+
+  final AppController controller;
+  final IncomeSplitBreakdown split;
+  final AppCurrency primaryCurrency;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ritm;
+    final primaryGoal = controller.primaryGoal;
+    double goalPreviewPrimary = 0.0;
+    String? goalNote;
+
+    if (split.mainGoalAmount > 0) {
+      if (primaryGoal == null) {
+        goalNote = 'Нет главной цели — эта доля останется на расходы.';
+      } else if (primaryGoal.isCompleted) {
+        goalNote =
+            'Цель «${primaryGoal.title}» уже выполнена — доля останется на расходы.';
+      } else {
+        final inGoalCur = controller.rates.convert(
+          split.mainGoalAmount,
+          from: primaryCurrency,
+          to: primaryGoal.currency,
+        );
+        final cappedInGoalCur = primaryGoal.targetAmount > 0
+            ? math.min(inGoalCur, primaryGoal.remainingAmount)
+            : inGoalCur;
+        if (primaryGoal.targetAmount > 0 &&
+            inGoalCur > primaryGoal.remainingAmount + 0.009) {
+          goalPreviewPrimary = controller.rates.convert(
+            cappedInGoalCur,
+            from: primaryGoal.currency,
+            to: primaryCurrency,
+          );
+          goalNote =
+              'В цель пойдёт только остаток до «${primaryGoal.title}», излишек останется на расходы.';
+        } else {
+          goalPreviewPrimary = split.mainGoalAmount;
+        }
+      }
+    }
+
+    final remainderToExpenses =
+        math.max(0.0, split.mainGoalAmount - goalPreviewPrimary);
+    final expensesPreviewPrimary = split.expensesAmount + remainderToExpenses;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.cardTint,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SplitRow(
+            dot: c.primary,
+            label: 'В главную цель (${split.mainGoalPct}%)',
+            value: AppFormatters.money(goalPreviewPrimary, primaryCurrency),
+          ),
+          const SizedBox(height: 6),
+          _SplitRow(
+            dot: c.goldBar,
+            label: 'В подушку (${split.emergencyPct}%)',
+            value: AppFormatters.money(split.emergencyAmount, primaryCurrency),
+          ),
+          const SizedBox(height: 6),
+          _SplitRow(
+            dot: c.teal,
+            label: 'На расходы (${split.expensesPct}%)',
+            value:
+                AppFormatters.money(expensesPreviewPrimary, primaryCurrency),
+          ),
+          if (goalNote != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              goalNote,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: c.gold,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
