@@ -5,6 +5,7 @@
 -keep class io.flutter.view.** { *; }
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
+-dontwarn com.google.android.play.core.**
 
 # Keep flutter_local_notifications receivers and Gson/notification models
 -keep class com.dexterous.flutterlocalnotifications.** { *; }
